@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1730">
+  <meta name="description" content="Інтерактивна демонстрація автономної машинки для вступників на освітню програму «Електроніка» НТУ «ХПІ».">
+  <title>Як мислить машинка · Електроніка, НТУ «ХПІ»</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --page: #0b1730;
+      --panel: #111f39;
+      --plot: #0d1930;
+      --edge: #2b3c56;
+      --text: #eff5ff;
+      --muted: #b0bfd5;
+      --cyan: #66e0ef;
+      --gold: #ffd276;
+      font-family: "Segoe UI", system-ui, sans-serif;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; background: var(--page); color: var(--text); }
+    .wrap { width: min(100% - 64px, 1220px); margin-inline: auto; }
+    .university { border-bottom: 1px solid var(--edge); background: #0e1c35; }
+    .university .wrap { display: flex; align-items: center; justify-content: space-between; gap: 28px; padding-block: 24px; }
+    .institution { border-left: 3px solid var(--gold); padding-left: 16px; }
+    .institution strong { display: block; max-width: 540px; font-size: 1.05rem; line-height: 1.3; }
+    .institution p, .programme p { margin: 4px 0 0; color: var(--muted); font-size: .9rem; }
+    .programme { display: flex; gap: 13px; align-items: center; min-width: max-content; }
+    .programme b { color: var(--gold); font-size: 2rem; letter-spacing: -.04em; line-height: 1; }
+    .programme strong { display: block; margin-top: 2px; font-size: 1.12rem; }
+
+    main { padding-block: 38px 48px; }
+    .intro { margin-bottom: 25px; }
+    h1, h2, p { margin-top: 0; }
+    h1 { margin-bottom: 8px; font-size: clamp(2.25rem, 5.2vw, 4.1rem); line-height: 1.02; letter-spacing: -.055em; }
+    .intro p { max-width: 700px; margin-bottom: 0; color: var(--muted); line-height: 1.5; font-size: 1.02rem; }
+    .map { border: 1px solid var(--edge); border-radius: 20px; overflow: hidden; background: var(--panel); }
+    .map-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 17px 22px; }
+    .map-head h2 { margin: 0; font-size: 1.16rem; }
+    .demo-label { display: flex; gap: 7px; align-items: center; color: var(--muted); font-size: .88rem; }
+    .demo-label::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--gold); }
+    .plot { position: relative; background: var(--plot); border-block: 1px solid var(--edge); }
+    .plot-status { position: absolute; z-index: 1; top: 15px; left: 18px; margin: 0; border: 1px solid #3b556b; border-radius: 8px; padding: 6px 10px; background: #152740; color: var(--cyan); font-size: .88rem; font-weight: 650; }
+    canvas { display: block; width: 100%; height: clamp(260px, 30vw, 360px); }
+    .legend { display: flex; flex-wrap: wrap; column-gap: 24px; row-gap: 8px; padding: 11px 22px; color: var(--muted); font-size: .86rem; }
+    .legend span { display: inline-flex; align-items: center; gap: 8px; }
+    .swatch { width: 15px; height: 0; border-top: 2px solid var(--cyan); }
+    .swatch.echo { width: 8px; height: 8px; border: 2px solid var(--cyan); border-radius: 50%; }
+    .swatch.limit { border-top: 2px dashed var(--gold); }
+    .transport { display: flex; align-items: center; gap: 12px; padding: 13px 22px; border-top: 1px solid var(--edge); }
+    button { min-height: 40px; border: 1px solid #3a4f6b; border-radius: 8px; padding: 0 14px; font-family: inherit; font-size: .88rem; font-weight: 650; background: #172941; color: var(--text); cursor: pointer; }
+    button:hover { background: #213952; }
+    button:disabled { opacity: .45; cursor: default; }
+    button:focus-visible, input:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+    #play { min-width: 125px; background: var(--cyan); color: #092036; border-color: transparent; }
+    #play:hover { background: #a0f2fb; }
+    .scrubber { display: flex; align-items: center; gap: 12px; flex: 1; margin-left: 8px; min-width: 105px; }
+    input[type="range"] { width: 100%; margin: 0; accent-color: var(--cyan); cursor: pointer; }
+    #step-count { flex-shrink: 0; color: var(--muted); font-size: .86rem; font-variant-numeric: tabular-nums; }
+
+    .telemetry { display: grid; grid-template-columns: 1fr 1fr 1.2fr; gap: 14px; margin-top: 14px; }
+    .card { min-width: 0; padding: 18px 20px; border: 1px solid var(--edge); border-radius: 14px; background: var(--panel); }
+    .card h2 { margin-bottom: 12px; color: var(--muted); font-size: .9rem; font-weight: 650; }
+    .value { margin-bottom: 8px; font-size: 1.38rem; line-height: 1.25; letter-spacing: -.02em; }
+    #distance { color: var(--cyan); font-weight: 700; }
+    #decision { color: var(--gold); font-weight: 700; }
+    .details { margin: 0; color: var(--muted); font-size: .89rem; line-height: 1.45; }
+    .readings { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 9px 0 0; padding: 0; font-size: .81rem; }
+    .readings div { display: flex; align-items: baseline; gap: 4px; }
+    .readings dt { color: var(--muted); }
+    .readings dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
+    .motors { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 8px; }
+    .motor { border: 1px solid #334861; border-radius: 8px; padding: 7px 9px; background: #0f1d35; }
+    .motor small { display: block; color: var(--muted); font-size: .78rem; }
+    .motor b { display: block; margin: 2px 0; color: var(--cyan); font-size: .93rem; }
+    .motor b[data-direction="back"] { color: var(--gold); }
+    .motor b[data-direction="stop"] { color: var(--muted); }
+    .motor span { color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+    @media (max-width: 820px) {
+      .wrap { width: calc(100% - 40px); }
+      .telemetry { grid-template-columns: 1fr 1fr; }
+      .card:last-child { grid-column: 1 / -1; }
+    }
+    @media (max-width: 550px) {
+      .wrap { width: calc(100% - 28px); }
+      .university .wrap { flex-direction: column; align-items: flex-start; gap: 12px; padding-block: 16px; }
+      .programme { padding-left: 19px; }
+      main { padding-top: 26px; }
+      .map-head, .legend, .transport { padding-inline: 12px; }
+      .plot-status { left: 9px; top: 10px; }
+      .transport { flex-wrap: wrap; gap: 8px; }
+      .scrubber { flex-basis: 100%; margin: 6px 0 2px; }
+      .telemetry { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="university">
+    <div class="wrap">
+      <div class="institution">
+        <strong>Національний технічний університет «Харківський політехнічний інститут»</strong>
+        <p>Кафедра промислової і біомедичної електроніки</p>
+      </div>
+      <div class="programme">
+        <b aria-label="Спеціальність G5">G5</b>
+        <div><p>Освітня програма</p><strong>«Електроніка»</strong></div>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="intro">
+      <h1>Як мислить машинка?</h1>
+      <p>Пройди кроки об’їзду перешкоди й подивись, як вимір відстані перетворюється на команду для коліс.</p>
+    </div>
+
+    <section class="map" aria-labelledby="map-title">
+      <div class="map-head">
+        <h2 id="map-title">Карта вимірювань навколо машинки</h2>
+        <span class="demo-label">Демонстраційні дані</span>
+      </div>
+      <div class="plot">
+        <p id="phase" class="plot-status">Авто · вимір попереду</p>
+        <canvas id="map" role="img" aria-describedby="map-description">Вигляд зверху. Значення відстаней продубльовано в картці вимірювань.</canvas>
+        <p class="sr-only" id="map-description">Карта відстаней від машинки за даними ультразвукового далекоміра.</p>
+      </div>
+      <div class="legend" aria-label="Умовні позначення">
+        <span><i class="swatch" aria-hidden="true"></i> Напрям далекоміра</span>
+        <span><i class="swatch echo" aria-hidden="true"></i> Відбиття сигналу</span>
+        <span><i class="swatch limit" aria-hidden="true"></i> Поріг попереду · 20 см</span>
+      </div>
+      <div class="transport" aria-label="Відтворення демонстрації">
+        <button type="button" id="play">Відтворити</button>
+        <button type="button" id="next">Далі</button>
+        <button type="button" id="reset">Спочатку</button>
+        <label class="scrubber">
+          <span class="sr-only">Крок демонстрації</span>
+          <input id="timeline" type="range" min="0" max="5" value="0" step="1">
+          <output for="timeline" id="step-count">1 / 6</output>
+        </label>
+      </div>
+    </section>
+
+    <section class="telemetry" aria-label="Телеметрія машинки">
+      <article class="card">
+        <h2>Вхід · ультразвуковий датчик</h2>
+        <p class="value" id="distance">48 см попереду</p>
+        <p class="details" id="sensor-detail">ECHO 2784 мкс · кут серво 90°</p>
+        <dl class="readings">
+          <div><dt>Прямо</dt><dd id="front">48 см</dd></div>
+          <div><dt>Ліворуч</dt><dd id="left">—</dd></div>
+          <div><dt>Праворуч</dt><dd id="right">—</dd></div>
+        </dl>
+      </article>
+      <article class="card">
+        <h2>Рішення · контролер Arduino</h2>
+        <p class="value" id="decision">Рух уперед</p>
+        <p class="details" id="decision-detail">48 см ≥ 20 см. Контролер задає рух уперед для обох бортів.</p>
+      </article>
+      <article class="card">
+        <h2>Вихід · керування колесами</h2>
+        <div class="motors">
+          <div class="motor"><small>Лівий борт · 2 колеса</small><b id="motor-left">Уперед</b><span id="pwm-left">ШІМ D5 · 105/255</span></div>
+          <div class="motor"><small>Правий борт · 2 колеса</small><b id="motor-right">Уперед</b><span id="pwm-right">ШІМ D6 · 105/255</span></div>
+        </div>
+        <p class="details">ШІМ показує команду драйверу. Швидкість коліс у цій конфігурації не вимірюється.</p>
+      </article>
+    </section>
+    <p class="sr-only" id="announcement" aria-live="polite"></p>
+  </main>
+
+  <script>
+    // Приклади вимірювань і команд із одного циклу об’їзду перешкоди.
+    const directions = {
+      front: { servo: 90, label: 'попереду' },
+      left: { servo: 160, label: 'ліворуч' },
+      right: { servo: 20, label: 'праворуч' },
+    };
+    const steps = [
+      { phase: 'вимір попереду', look: 'front', last: 'front', ranges: { front: 48 }, decision: 'Рух уперед', reason: '48 см ≥ 20 см. Контролер задає рух уперед для обох бортів.', drive: ['forward', 'forward'] },
+      { phase: 'перешкода попереду', look: 'front', last: 'front', ranges: { front: 18 }, decision: 'Зупинка', reason: '18 см < 20 см. Контролер зупиняє обидва борти й починає сканування.', drive: ['stop', 'stop'] },
+      { phase: 'вимір ліворуч', look: 'left', last: 'left', ranges: { front: 18, left: 42 }, decision: 'Сканування ліворуч', reason: 'Сервопривід повертає датчик ліворуч. Контролер зберігає відстань 42 см.', drive: ['stop', 'stop'] },
+      { phase: 'вимір праворуч', look: 'right', last: 'right', ranges: { front: 18, left: 42, right: 11 }, decision: 'Порівняння відстаней', reason: 'Праворуч 11 см, ліворуч 42 см. Контролер визначає, де більше місця.', drive: ['stop', 'stop'] },
+      { phase: 'поворот ліворуч', look: 'front', last: 'right', ranges: {}, decision: 'Поворот ліворуч', reason: '42 см > 11 см. Лівий борт отримує команду назад, правий — уперед.', drive: ['back', 'forward'] },
+      { phase: 'новий вимір попереду', look: 'front', last: 'front', ranges: { front: 55 }, decision: 'Рух уперед', reason: 'Після повороту новий вимір попереду дає 55 см. Обидва борти знову рухаються вперед.', drive: ['forward', 'forward'] },
+    ];
+    const motorNames = { forward: 'Уперед', back: 'Назад', stop: 'Стоп' };
+    const motorEffort = 150;
+    const get = (id) => document.getElementById(id);
+    const canvas = get('map');
+    const context = canvas.getContext('2d');
+    const timeline = get('timeline');
+    const play = get('play');
+    let index = 0;
+    let timer = null;
+    timeline.max = steps.length - 1;
+
+    function renderMotor(side, pin, direction) {
+      const label = get(`motor-${side}`);
+      label.textContent = motorNames[direction];
+      label.dataset.direction = direction;
+      // Штатний скетч для руху вперед записує в ШІМ доповнення до 255.
+      const pwm = { forward: 255 - motorEffort, back: motorEffort, stop: 0 }[direction];
+      get(`pwm-${side}`).textContent = `ШІМ ${pin} · ${pwm}/255`;
+    }
+
+    function render() {
+      const step = steps[index];
+      const lastDistance = step.ranges[step.last];
+      const servo = directions[step.look].servo;
+      get('phase').textContent = `Авто · ${step.phase}`;
+      get('distance').textContent = lastDistance === undefined
+        ? 'Датчик повертається прямо'
+        : `${lastDistance} см ${directions[step.last].label}`;
+      get('sensor-detail').textContent = lastDistance === undefined
+        ? `Очікування нового виміру · кут серво ${servo}°`
+        : `ECHO ${lastDistance * 58} мкс · кут серво ${servo}°`;
+      for (const direction of Object.keys(directions)) {
+        const distance = step.ranges[direction];
+        get(direction).textContent = distance === undefined ? '—' : `${distance} см`;
+      }
+      get('decision').textContent = step.decision;
+      get('decision-detail').textContent = step.reason;
+      renderMotor('left', 'D5', step.drive[0]);
+      renderMotor('right', 'D6', step.drive[1]);
+      timeline.value = index;
+      timeline.setAttribute('aria-valuetext', `${index + 1} із ${steps.length}, ${step.phase}`);
+      get('step-count').textContent = `${index + 1} / ${steps.length}`;
+      get('next').disabled = index === steps.length - 1;
+      const measurements = Object.entries(step.ranges)
+        .map(([direction, distance]) => `${directions[direction].label} ${distance} см`).join(', ');
+      get('map-description').textContent = measurements ? `Відбиття: ${measurements}.` : 'Поточна позиція машинки після зміни напряму очікує нового вимірювання.';
+      get('announcement').textContent = `${step.decision}. ${measurements}`;
+      drawMap(step);
+    }
+
+    function stopPlayback() {
+      window.clearInterval(timer);
+      timer = null;
+      play.textContent = 'Відтворити';
+    }
+
+    play.addEventListener('click', () => {
+      if (timer !== null) {
+        stopPlayback();
+        return;
+      }
+      if (index === steps.length - 1) {
+        index = 0;
+        render();
+      }
+      play.textContent = 'Пауза';
+      timer = window.setInterval(() => {
+        index += 1;
+        render();
+        if (index === steps.length - 1) stopPlayback();
+      }, 1300);
+    });
+
+    get('next').addEventListener('click', () => {
+      stopPlayback();
+      index = Math.min(index + 1, steps.length - 1);
+      render();
+    });
+    get('reset').addEventListener('click', () => {
+      stopPlayback();
+      index = 0;
+      render();
+    });
+    timeline.addEventListener('input', () => {
+      stopPlayback();
+      index = Number(timeline.value);
+      render();
+    });
+
+    function drawMap(step) {
+      if (!context) return;
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      if (!width || !height) return;
+      const ratio = window.devicePixelRatio || 1;
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+
+      const cx = width / 2;
+      const cy = height - 78;
+      const scale = Math.min((cy - 41) / 65, width / 154);
+      const angle = (servo) => -servo * Math.PI / 180;
+      const point = (servo, distance) => [cx + scale * distance * Math.cos(angle(servo)), cy + scale * distance * Math.sin(angle(servo))];
+
+      // Координати відлічуються від положення далекоміра на схемі.
+      const grid = Math.max(13, scale * 5);
+      context.strokeStyle = '#182a43';
+      context.lineWidth = 1;
+      context.beginPath();
+      for (let x = cx % grid; x < width; x += grid) { context.moveTo(x, 0); context.lineTo(x, height); }
+      for (let y = cy % grid; y < height; y += grid) { context.moveTo(0, y); context.lineTo(width, y); }
+      context.stroke();
+
+      for (const range of [20, 40, 60]) {
+        context.strokeStyle = '#3d526d';
+        context.beginPath();
+        context.arc(cx, cy, range * scale, Math.PI, Math.PI * 2);
+        context.stroke();
+        context.font = '13px system-ui';
+        context.textAlign = 'left';
+        context.fillStyle = '#a6bad1';
+        const [x, y] = point(77, range);
+        context.fillText(`${range} см`, x + 8, y + 2);
+      }
+
+      context.strokeStyle = '#7a6844';
+      context.setLineDash([4, 4]);
+      context.beginPath();
+      context.arc(cx, cy, 20 * scale, angle(110), angle(70));
+      context.stroke();
+      context.setLineDash([]);
+
+      const sensorAngle = directions[step.look].servo;
+      const shownDistance = step.ranges[step.look] ?? 61;
+      context.beginPath();
+      context.moveTo(cx, cy);
+      context.arc(cx, cy, shownDistance * scale, angle(sensorAngle + 8), angle(sensorAngle - 8));
+      context.closePath();
+      context.fillStyle = '#66e0ef22';
+      context.fill();
+      context.strokeStyle = '#66e0ef';
+      context.beginPath();
+      context.moveTo(cx, cy);
+      context.lineTo(...point(sensorAngle, shownDistance));
+      context.stroke();
+
+      for (const [key, distance] of Object.entries(step.ranges)) {
+        const [x, y] = point(directions[key].servo, distance);
+        const color = key === 'front' && distance < 20 ? '#ffac97' : '#66e0ef';
+        context.beginPath();
+        context.arc(x, y, 7, 0, Math.PI * 2);
+        context.fillStyle = '#0d1930';
+        context.fill();
+        context.strokeStyle = color;
+        context.lineWidth = 2;
+        context.stroke();
+        context.fillStyle = color;
+        context.font = '600 13px system-ui';
+        context.textAlign = key === 'right' ? 'left' : 'right';
+        context.fillText(`${distance} см`, x + (key === 'right' ? 12 : -12), y - 10);
+      }
+
+      // Вигляд чотириколісного шасі згори. Голівка далекоміра слідує за заданим кутом серво.
+      const sideOffset = 25;
+      for (const [side, x] of [cx - sideOffset, cx + sideOffset].entries()) {
+        context.fillStyle = step.drive[side] === 'stop' ? '#536780' : step.drive[side] === 'back' ? '#ffd276' : '#66e0ef';
+        for (const y of [cy + 11, cy + 38]) context.fillRect(x - 5, y, 10, 17);
+      }
+      context.fillStyle = '#253955';
+      context.strokeStyle = '#90a8c3';
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.roundRect(cx - 19, cy + 3, 38, 57, 7);
+      context.fill();
+      context.stroke();
+      context.fillStyle = '#90a8c3';
+      context.fillRect(cx - 12, cy + 22, 24, 3);
+      context.fillRect(cx - 12, cy + 29, 24, 3);
+      context.save();
+      context.translate(cx, cy);
+      context.rotate((90 - sensorAngle) * Math.PI / 180);
+      context.fillStyle = '#66e0ef';
+      context.fillRect(-12, -4, 24, 7);
+      context.restore();
+    }
+
+    new ResizeObserver(() => drawMap(steps[index])).observe(canvas);
+    render();
+  </script>
+</body>
+</html>
