@@ -66,11 +66,17 @@
     .transport { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 19px; border-top: 1px solid var(--border); }
     #play { min-width: 111px; background: var(--cyan); color: #0b2034; border-color: transparent; }
     #play:hover { background: #a6f4fa; }
+    #live-connect { background: var(--cyan); color: #0b2034; border-color: transparent; }
     #live-start { background: var(--cyan); color: #0b2034; border-color: transparent; }
     #live-stop { color: #ffc2b2; border-color: #a86a60; }
     .link-state, .key-help { color: var(--muted); font-size: .88rem; }
     .key-help { flex-basis: 100%; margin: 2px 0 0; }
     .key-help kbd { min-width: 24px; display: inline-block; margin-right: 3px; border: 1px solid #465d78; border-radius: 5px; padding: 1px 4px; color: var(--text); text-align: center; }
+    .calibration { flex-basis: 100%; color: var(--muted); font-size: .88rem; }
+    .calibration summary { cursor: pointer; width: fit-content; }
+    .calibration-fields { display: flex; flex-wrap: wrap; gap: 8px 17px; margin-top: 8px; }
+    .calibration-fields label { display: flex; align-items: baseline; gap: 5px; }
+    .calibration-fields input { width: 76px; padding: 4px 6px; background: var(--page); color: var(--text); border: 1px solid var(--border); border-radius: 4px; }
     .timeline { display: flex; align-items: center; gap: 10px; min-width: 147px; flex: 1; margin-left: 9px; }
     .timeline input { min-width: 50px; width: 100%; margin: 0; cursor: pointer; }
     #position { flex-shrink: 0; color: var(--muted); font-size: .84rem; font-variant-numeric: tabular-nums; }
@@ -177,11 +183,21 @@
         </label>
       </div>
       <div class="transport" id="live-controls" aria-label="Керування реальною машинкою" hidden>
+        <button id="live-connect" type="button">Під’єднати Bluetooth</button>
         <label>Режим <select id="live-mode"><option value="auto">Авто</option><option value="manual">Ручний</option></select></label>
         <button id="live-start" type="button" disabled>Запустити</button>
         <button id="live-stop" type="button" disabled>Стоп</button>
-        <span class="link-state" id="live-status" role="status">Пошук Bluetooth-модуля…</span>
+        <span class="link-state" id="live-status" role="status">Bluetooth від’єднано</span>
         <p class="key-help" id="key-help" hidden><kbd>↑</kbd> уперед <kbd>↓</kbd> назад <kbd>←</kbd> ліворуч <kbd>→</kbd> праворуч. Відпустіть стрілку, щоб зупинити колеса.</p>
+        <details class="calibration">
+          <summary>Калібрування карти</summary>
+          <div class="calibration-fields">
+            <label>Уперед, см/с <input id="cal-forward" type="number" value="20" min="0.1" step="any" required></label>
+            <label>Назад, см/с <input id="cal-reverse" type="number" value="20" min="0.1" step="any" required></label>
+            <label>Ліворуч, °/с <input id="cal-left" type="number" value="90" min="0.1" step="any" required></label>
+            <label>Праворуч, °/с <input id="cal-right" type="number" value="90" min="0.1" step="any" required></label>
+          </div>
+        </details>
       </div>
     </section>
 
@@ -571,12 +587,442 @@
     get('outline').addEventListener('change', () => drawMap(frames[index]));
     new ResizeObserver(() => drawMap(frames[index])).observe(canvas);
     render();
-    // Поза локальним мостом цей HTML залишається самодостатньою симуляцією.
-    if (location.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(location.hostname)) {
-      const liveScript = document.createElement('script');
-      liveScript.src = '/live.js';
-      document.head.append(liveScript);
-    }
+  </script>
+  <script>
+    (() => {
+      'use strict';
+    
+      const picker = get('data-source');
+      const modeSelect = get('live-mode');
+      const connectButton = get('live-connect');
+      const startButton = get('live-start');
+      const stopButton = get('live-stop');
+      const status = get('live-status');
+      const keys = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+      const stopReasons = {
+        1: 'Зупинка оператором', 2: 'Зупинка: втрачено зв’язок із комп’ютером',
+        3: 'Зупинка: сканування не підтвердило достатнього просвіту',
+        4: 'Зупинка: перешкода попереду ближче 18 см', 5: 'Завершено автоматичний заїзд',
+        6: 'Зупинка: немає відлуння під час руху вперед',
+      };
+      const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
+      const serviceId = 0xffe0;
+      const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
+      const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
+      const decoder = new TextDecoder();
+      const encoder = new TextEncoder();
+      const motorModes = new Set([-90, -70, -35, -1, 1, 35, 70, 90]);
+      const keyBytes = { up: 'F', down: 'V', left: 'L', right: 'R' };
+      const sensors = ['cal-forward', 'cal-left', 'cal-right', 'cal-reverse'].map(get);
+      let calibration = [20, 90, 90, 20];
+      let device = null;
+      let receiver = null;
+      let writer = null;
+      let ready = false;
+      let connecting = false;
+      let starting = false;
+      let ending = false;
+      let maintaining = false;
+      let holdBusy = false;
+      let repeatHold = false;
+      let controlEpoch = 0;
+      let held = '';
+      let message = supported ? 'Bluetooth від’єднано' : 'Для Bluetooth відкрийте файл у Chrome або Edge.';
+      let writeTail = Promise.resolve();
+      let partialLine = '';
+      let discardLine = false;
+      let waiters = [];
+      let scanCycle = null;
+      let runMode = null;
+      let frame = emptyFrame();
+      let demo;
+    
+      function emptyFrame() {
+        const pose = { x: 38, y: 90, heading: 0 };
+        return {
+          phase: 'Очікування початку заїзду', pose, trace: [pose], scan: [], current: null,
+          grid: new Int8Array(columns * rows), commands: [], drive: null,
+        };
+      }
+    
+      function log(command) {
+        frame.commands = [command, ...frame.commands].slice(0, 4);
+      }
+    
+      function applyEvent(event) {
+        if (event.kind === 'begin') {
+          frame = emptyFrame();
+          scanCycle = null;
+          runMode = event.mode === 1 ? 'manual' : 'auto';
+          frame.phase = runMode === 'auto' ? 'Авто · сканування на місці' : 'Ручний · очікування клавіші';
+          return;
+        }
+        if (event.kind === 'end') {
+          maintaining = false;
+          ending = false;
+          held = '';
+          frame.drive = null;
+          frame.current = null;
+          if (runMode !== null) {
+            const label = stopReasons[event.reason];
+            frame.phase = label;
+            log({ cycle: scanCycle, scan: [...frame.scan], kind: 'stop', label,
+                  reason: 'На обидва борти подано команду зупинки.', left: 'stop', right: 'stop' });
+          }
+          runMode = null;
+          return;
+        }
+        if (runMode === null) return;
+        if (event.kind === 'echo') {
+          if (event.cycle !== scanCycle) {
+            scanCycle = event.cycle;
+            frame.scan = [];
+          }
+          const sample = { angle: event.angle, echoUs: event.echoUs || null,
+                           distance: event.echoUs ? Math.floor(event.echoUs / 58) : null };
+          frame.scan = [...frame.scan.filter(item => item.angle !== sample.angle), sample];
+          frame.current = sample;
+          updateMap(frame.grid, frame.pose, sample);
+          frame.phase = runMode === 'auto' ? `Цикл ${event.cycle} · вимір ${frame.scan.length} із 5` : 'Ручний · вимір прямо';
+          return;
+        }
+        if (event.kind === 'drive') {
+          const code = event.motion;
+          const turning = Math.abs(code) > 1;
+          const label = code === 1 ? 'Рух уперед' : code === -1 ? 'Рух назад' : `Поворот ${code < 0 ? 'ліворуч' : 'праворуч'}`;
+          const input = frame.scan.map(sample => `${90 - sample.angle}° · ${distanceLabel(sample.distance)}`).join(', ');
+          const evaluated = runMode === 'auto' && frame.scan.length === angles.length ? chooseMovement(frame.scan) : null;
+          const explained = evaluated && (code === 1 ? evaluated.kind === 'advance' : code === evaluated.degrees);
+          const reason = runMode === 'manual' ? 'Команда зі стрілки клавіатури.'
+            : explained ? evaluated.reason : `Arduino видала команду. Отримані виміри: ${input || '—'}.`;
+          const drive = {
+            cycle: event.cycle, scan: [...frame.scan], kind: turning ? 'turn' : 'advance',
+            label: runMode === 'auto' && turning ? `${label} на ${Math.abs(code)}°` : label,
+            reason, duration: event.duration / 1000, effort: event.effort, motion: code,
+            left: code < 0 ? 'back' : 'forward', right: code === -1 || code > 1 ? 'back' : 'forward',
+          };
+          frame.current = null;
+          frame.phase = drive.label;
+          frame.drive = drive;
+          log(drive);
+          return;
+        }
+        if (event.kind === 'moved') {
+          const seconds = event.duration / 1000;
+          const kind = event.motion;
+          if (Math.abs(kind) === 1) {
+            const speed = kind > 0 ? calibration[0] : calibration[3];
+            frame.pose = { ...frame.pose, ...project(frame.pose, frame.pose.heading, kind * speed * seconds) };
+            frame.trace.push(frame.pose);
+          } else {
+            const turnRate = kind < 0 ? calibration[1] : calibration[2];
+            frame.pose = { ...frame.pose, heading: (frame.pose.heading + Math.sign(kind) * turnRate * seconds) % 360 };
+          }
+          if (frame.drive && frame.drive.motion === kind) frame.drive.duration = seconds;
+          frame.drive = null;
+          frame.phase = frame.pose.x < 0 || frame.pose.x > widthCm || frame.pose.y < 0 || frame.pose.y > heightCm
+            ? 'Оцінка положення за межами карти' : 'Привід зупинено · положення оновлено';
+        }
+      }
+    
+      function inLiveMode() { return picker.value === 'live'; }
+    
+      function display() {
+        const active = starting || ending || runMode !== null;
+        status.textContent = message;
+        connectButton.disabled = !supported || connecting || ending;
+        connectButton.textContent = ready ? 'Від’єднати Bluetooth' : 'Під’єднати Bluetooth';
+        startButton.disabled = !ready || !inLiveMode() || active || connecting;
+        stopButton.disabled = !ready || !active || ending;
+        modeSelect.disabled = active;
+        sensors.forEach(input => { input.disabled = active; });
+        get('key-help').hidden = modeSelect.value !== 'manual';
+        if (inLiveMode()) {
+          frames = [frame];
+          index = 0;
+          render();
+          if (!ready && frame.drive) get('drive-status').textContent = 'Очікується зупинка після втрати зв’язку';
+        }
+      }
+    
+      function closeLink(notice) {
+        const wasActive = runMode !== null || starting;
+        controlEpoch += 1;
+        maintaining = starting = ending = ready = holdBusy = repeatHold = false;
+        held = partialLine = '';
+        discardLine = false;
+        runMode = null;
+        scanCycle = null;
+        for (const waiter of waiters) waiter.reject(Error(notice));
+        waiters = [];
+        receiver?.removeEventListener('characteristicvaluechanged', onNotification);
+        device?.removeEventListener('gattserverdisconnected', onDisconnected);
+        if (device?.gatt.connected) device.gatt.disconnect();
+        receiver = writer = device = null;
+        writeTail = Promise.resolve();
+        message = notice;
+        if (wasActive) frame.phase = 'Керування перервано';
+        display();
+      }
+    
+      function onDisconnected() { closeLink('Bluetooth від’єднано. Під’єднайте машинку знову.'); }
+    
+      function parseLine(line) {
+        if (line === 'R,2') return { kind: 'hello' };
+        const [type, ...fields] = line.split(',');
+        if (!fields.every(field => /^-?\d{1,10}$/.test(field))) return null;
+        const [time, cycle, what, value, duration] = fields.map(Number);
+        if (time < 0 || time > 0xffffffff) return null;
+        if (type === 'B' && fields.length === 2 && (cycle === 0 || cycle === 1)) return { kind: 'begin', mode: cycle };
+        if (type === 'X' && fields.length === 2 && Object.hasOwn(stopReasons, cycle)) return { kind: 'end', reason: cycle };
+        if (cycle < 0 || cycle > 27) return null;
+        if (type === 'E' && fields.length === 4 && angles.includes(what) && value >= 0 && value <= 10440) {
+          return { kind: 'echo', cycle, angle: what, echoUs: value };
+        }
+        if (!motorModes.has(what)) return null;
+        if (type === 'D' && fields.length === 5 && value >= 1 && value <= 255 && duration >= 0) {
+          return { kind: 'drive', cycle, motion: what, effort: value, duration };
+        }
+        if (type === 'M' && fields.length === 4 && value >= 0 && value <= 0xffffffff) {
+          return { kind: 'moved', cycle, motion: what, duration: value };
+        }
+        return null;
+      }
+    
+      function onNotification(event) {
+        if (event.target !== receiver) return;
+        const packet = decoder.decode(event.target.value);
+        let redraw = false;
+        for (const char of packet) {
+          if (char === '\n') {
+            const record = discardLine ? null : parseLine(partialLine.trim());
+            partialLine = '';
+            discardLine = false;
+            if (!record) continue;
+            for (const waiter of waiters) if (waiter.matches(record)) waiter.resolve(record);
+            if (ready && record.kind !== 'hello') {
+              applyEvent(record);
+              redraw = true;
+            }
+          } else if (!discardLine) {
+            if (partialLine.length === 80) discardLine = true;
+            else partialLine += char;
+          }
+        }
+        if (redraw) display();
+      }
+    
+      async function exchange(send, matches) {
+        let timer;
+        const ticket = { matches };
+        const result = new Promise((resolve, reject) => {
+          Object.assign(ticket, { resolve, reject });
+          timer = window.setTimeout(() => reject(Error('Arduino не відповіла вчасно.')), 1400);
+        });
+        waiters.push(ticket);
+        try {
+          await Promise.all([send(), result]);
+        } finally {
+          window.clearTimeout(timer);
+          waiters = waiters.filter(item => item !== ticket);
+        }
+      }
+    
+      async function write(data) {
+        if (!writer || !device?.gatt.connected) throw Error('Bluetooth від’єднано.');
+        const bytes = encoder.encode(data);
+        let timer;
+        const timeout = new Promise((_, reject) => {
+          timer = window.setTimeout(() => {
+            const error = Error('Вичерпано час передавання через Bluetooth.');
+            error.name = 'TimeoutError';
+            reject(error);
+          }, 750);
+        });
+        try {
+          const sent = writer.properties.write ? writer.writeValueWithResponse(bytes) : writer.writeValueWithoutResponse(bytes);
+          await Promise.race([sent, timeout]);
+        } finally { window.clearTimeout(timer); }
+      }
+    
+      function queued(data, epoch = controlEpoch) {
+        const linked = device;
+        const task = writeTail.catch(() => {}).then(() => {
+          if (linked !== device || epoch !== controlEpoch) return;
+          return write(typeof data === 'function' ? data() : data);
+        });
+        writeTail = task;
+        return task;
+      }
+    
+      async function connect() {
+        if (!supported || connecting) return;
+        if (ready) {
+          if (runMode !== null || starting) await stop();
+          if (device) closeLink('Bluetooth від’єднано.');
+          return;
+        }
+        connecting = true;
+        message = 'Виберіть DX‑BT24 у вікні браузера.';
+        display();
+        let selected = false;
+        try {
+          device = await navigator.bluetooth.requestDevice({
+            filters: [{ services: [serviceId] }, { namePrefix: 'DX-BT24' }, { namePrefix: 'BT24' }],
+            optionalServices: [serviceId],
+          });
+          selected = true;
+          device.addEventListener('gattserverdisconnected', onDisconnected);
+          message = 'Перевіряємо зв’язок із прошивкою…';
+          display();
+          const gatt = await device.gatt.connect();
+          const service = await gatt.getPrimaryService(serviceId);
+          const chars = await service.getCharacteristics();
+          receiver = chars.find(item => item.uuid === notifyId && (item.properties.notify || item.properties.indicate));
+          if (!receiver) throw Error('У модулі не знайдено каналу FFE1 для телеметрії.');
+          receiver.addEventListener('characteristicvaluechanged', onNotification);
+          await receiver.startNotifications();
+          let confirmed = false;
+          for (const id of [writeId, notifyId]) {
+            writer = chars.find(item => item.uuid === id && (item.properties.write || item.properties.writeWithoutResponse));
+            if (!writer) continue;
+            try {
+              await exchange(() => write('Q'), record => record.kind === 'hello');
+              confirmed = true;
+              break;
+            } catch (error) {
+              if (error.name === 'TimeoutError' || !device?.gatt.connected) throw error;
+            }
+          }
+          if (!confirmed) throw Error('DX‑BT24 знайдено. Перевірте, чи завантажено скетч MashynkaMap.');
+          await exchange(() => write('S'), record => record.kind === 'end');
+          ready = true;
+          frame = emptyFrame();
+          message = `Під’єднано · ${device.name || 'DX‑BT24'}`;
+        } catch (error) {
+          closeLink(!selected && error.name === 'NotFoundError' ? 'Вибір модуля скасовано.' : error.message);
+        } finally {
+          connecting = false;
+          display();
+        }
+      }
+    
+      async function stop() {
+        if (ending || !ready) return;
+        const epoch = ++controlEpoch;
+        maintaining = false;
+        held = '';
+        ending = true;
+        display();
+        try {
+          await exchange(() => queued('S', epoch), record => record.kind === 'end');
+        } catch (error) {
+          if (epoch === controlEpoch) closeLink(error.message);
+        } finally {
+          if (epoch === controlEpoch) starting = ending = false;
+          display();
+        }
+      }
+    
+      function pulse(urgent = false) {
+        if (!maintaining || !inLiveMode() || !ready) return;
+        if (holdBusy) {
+          repeatHold ||= urgent;
+          return;
+        }
+        holdBusy = true;
+        const epoch = controlEpoch;
+        const linked = device;
+        queued(() => runMode === 'manual' ? `H${keyBytes[keys[held]] || 'N'}` : 'H', epoch).catch(error => {
+          if (epoch === controlEpoch) closeLink(error.message);
+        }).finally(() => {
+          if (linked !== device) return;
+          holdBusy = false;
+          if (repeatHold) {
+            repeatHold = false;
+            pulse();
+          }
+        });
+      }
+    
+      function switchSource() {
+        pause();
+        const live = inLiveMode();
+        if (live) {
+          demo = { frames, index, outline: get('outline').checked };
+          get('outline').checked = false;
+        } else {
+          if (runMode !== null || starting) void stop();
+          ({ frames, index } = demo);
+          get('outline').checked = demo.outline;
+        }
+        for (const id of ['arena-picker', 'outline-picker', 'demo-controls', 'demo-note']) get(id).hidden = live;
+        for (const id of ['live-controls', 'live-note']) get(id).hidden = !live;
+        get('source-badge').textContent = live ? 'Bluetooth LE' : 'Симуляція';
+        if (live) display(); else render();
+      }
+    
+      function newKey(event) {
+        if (!Object.hasOwn(keys, event.key) || runMode !== 'manual' || !inLiveMode() || !maintaining) return;
+        if (event.target.matches?.('input, select, textarea, [contenteditable]')) return;
+        event.preventDefault();
+        if (event.repeat) return;
+        held = event.key;
+        pulse(true);
+      }
+    
+      function releaseKey(event) {
+        if (event.key !== held) return;
+        event.preventDefault();
+        held = '';
+        pulse(true);
+      }
+    
+      startButton.addEventListener('click', async () => {
+        if (!ready || starting || ending || runMode !== null || !inLiveMode()) return;
+        const invalid = sensors.find(input => !Number.isFinite(input.valueAsNumber) || input.valueAsNumber < 0.1);
+        if (invalid) { invalid.closest('details').open = true; invalid.reportValidity(); return; }
+        calibration = sensors.map(input => input.valueAsNumber);
+        const mode = modeSelect.value;
+        const epoch = ++controlEpoch;
+        starting = true;
+        display();
+        try {
+          await exchange(() => queued(mode === 'manual' ? 'HJ' : 'HB', epoch),
+                         record => record.kind === 'begin' && record.mode === Number(mode === 'manual'));
+          if (epoch === controlEpoch && inLiveMode() && !document.hidden) {
+            maintaining = true;
+            startButton.blur();
+            pulse();
+          } else if (epoch === controlEpoch) await stop();
+        } catch (error) {
+          if (epoch === controlEpoch) closeLink(error.message);
+        } finally {
+          if (epoch === controlEpoch) starting = false;
+          display();
+        }
+      });
+      connectButton.addEventListener('click', connect);
+      stopButton.addEventListener('click', stop);
+      modeSelect.addEventListener('change', display);
+      picker.addEventListener('change', switchSource);
+      window.addEventListener('keydown', newKey);
+      window.addEventListener('keyup', releaseKey);
+      window.addEventListener('blur', () => {
+        if (!held) return;
+        held = '';
+        pulse(true);
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && (runMode !== null || starting)) void stop();
+      });
+      window.addEventListener('pagehide', () => {
+        if (runMode !== null || starting) void stop();
+      });
+      window.setInterval(() => pulse(), 160);
+      get('source-picker').hidden = false;
+      switchSource();
+    })();
   </script>
 </body>
 </html>

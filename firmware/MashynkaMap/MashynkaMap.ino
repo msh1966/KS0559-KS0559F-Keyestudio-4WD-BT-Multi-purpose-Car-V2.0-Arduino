@@ -6,7 +6,7 @@ const uint8_t leftDir = 2, leftPwm = 5;
 const uint8_t rightDir = 4, rightPwm = 6;
 const uint8_t servoPin = A3, trigPin = 12, echoPin = 13;
 
-// Початкові значення. Після вимірювань уточніть їх разом із параметрами bridge.py.
+// Початкові значення. Після вимірювань уточніть їх разом із калібруванням у вебвікні.
 const uint8_t effort = 125;
 const uint16_t forwardMs = 700;  // Номінально 14 см за 20 см/с.
 const uint16_t left35Ms = 389, left70Ms = 778;
