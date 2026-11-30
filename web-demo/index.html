@@ -19,6 +19,7 @@
       --gold: #ffd17a;
     }
     *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body { margin: 0; background: var(--page); color: var(--text); font-size: 1rem; line-height: 1.45; }
     .wrap { width: min(100% - 64px, 1216px); margin-inline: auto; }
     .brand { background: #101e37; border-bottom: 1px solid var(--border); }
@@ -65,6 +66,11 @@
     .transport { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 19px; border-top: 1px solid var(--border); }
     #play { min-width: 111px; background: var(--cyan); color: #0b2034; border-color: transparent; }
     #play:hover { background: #a6f4fa; }
+    #live-start { background: var(--cyan); color: #0b2034; border-color: transparent; }
+    #live-stop { color: #ffc2b2; border-color: #a86a60; }
+    .link-state, .key-help { color: var(--muted); font-size: .88rem; }
+    .key-help { flex-basis: 100%; margin: 2px 0 0; }
+    .key-help kbd { min-width: 24px; display: inline-block; margin-right: 3px; border: 1px solid #465d78; border-radius: 5px; padding: 1px 4px; color: var(--text); text-align: center; }
     .timeline { display: flex; align-items: center; gap: 10px; min-width: 147px; flex: 1; margin-left: 9px; }
     .timeline input { min-width: 50px; width: 100%; margin: 0; cursor: pointer; }
     #position { flex-shrink: 0; color: var(--muted); font-size: .84rem; font-variant-numeric: tabular-nums; }
@@ -136,9 +142,10 @@
       <header class="panel-head">
         <h2 id="map-title">Карта, яку будує машинка</h2>
         <div class="map-settings">
-          <span class="badge">Симуляція</span>
-          <label>Полігон <select id="arena"><option value="boxes">Дві коробки</option><option value="passage">Вузький прохід</option></select></label>
-          <label><input id="outline" type="checkbox"> Показати контури полігону</label>
+          <span class="badge" id="source-badge">Симуляція</span>
+          <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
+          <label id="arena-picker">Полігон <select id="arena"><option value="boxes">Дві коробки</option><option value="passage">Вузький прохід</option></select></label>
+          <label id="outline-picker"><input id="outline" type="checkbox"> Показати контури полігону</label>
         </div>
       </header>
       <div class="map-area">
@@ -159,7 +166,7 @@
         <span><i class="key hit" aria-hidden="true"></i> Імовірна перешкода</span>
         <span><i class="key trace" aria-hidden="true"></i> Траєкторія</span>
       </div>
-      <div class="transport" aria-label="Керування відтворенням заїзду">
+      <div class="transport" id="demo-controls" aria-label="Керування відтворенням заїзду">
         <button id="play" type="button">Запустити</button>
         <button id="next" type="button">Крок</button>
         <button id="reset" type="button">Спочатку</button>
@@ -168,6 +175,13 @@
           <input id="timeline" type="range" min="0" max="0" step="1" value="0">
           <output id="position" for="timeline">0 / 0</output>
         </label>
+      </div>
+      <div class="transport" id="live-controls" aria-label="Керування реальною машинкою" hidden>
+        <label>Режим <select id="live-mode"><option value="auto">Авто</option><option value="manual">Ручний</option></select></label>
+        <button id="live-start" type="button" disabled>Запустити</button>
+        <button id="live-stop" type="button" disabled>Стоп</button>
+        <span class="link-state" id="live-status" role="status">Пошук Bluetooth-модуля…</span>
+        <p class="key-help" id="key-help" hidden><kbd>↑</kbd> уперед <kbd>↓</kbd> назад <kbd>←</kbd> ліворуч <kbd>→</kbd> праворуч. Відпустіть стрілку, щоб зупинити колеса.</p>
       </div>
     </section>
 
@@ -186,7 +200,8 @@
         </table>
       </div>
     </section>
-    <p class="note">Кут серво 90° відповідає напряму прямо. ШІМ показує команду драйверу двигунів. Положення машинки в симуляції оцінюється за тривалістю руху за калібрувальною моделлю.</p>
+    <p class="note" id="demo-note">Кут серво 90° відповідає напряму прямо. ШІМ показує команду драйверу двигунів. Положення машинки в симуляції оцінюється за тривалістю руху за калібрувальною моделлю.</p>
+    <p class="note" id="live-note" hidden>Карту будують із вимірів Arduino. Положення оцінюється за тривалістю команд. Початок карти відповідає позначці 38 × 90 см, напрям уперед — праворуч.</p>
   </main>
 
   <script>
@@ -395,6 +410,10 @@
       const x0 = (width - widthCm * scale) / 2;
       const y0 = (height - heightCm * scale) / 2 - 3;
       context.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * x0, dpr * y0);
+      context.save();
+      context.beginPath();
+      context.rect(0, 0, widthCm, heightCm);
+      context.clip();
       context.fillStyle = '#0e1a30';
       context.fillRect(0, 0, widthCm, heightCm);
 
@@ -471,6 +490,7 @@
       context.fillStyle = '#73e6f1';
       context.fill();
       context.restore();
+      context.restore();
 
       context.fillStyle = '#adbed6';
       context.font = `${11 / scale}px system-ui`;
@@ -484,8 +504,7 @@
       context.stroke();
     }
 
-    function motorMarkup(direction, directionPin, pwmPin) {
-      const effort = 125;
+    function motorMarkup(direction, directionPin, pwmPin, effort = 125) {
       const directionLevel = direction === 'forward' ? 'HIGH' : 'LOW';
       const pwm = { forward: 255 - effort, back: effort, stop: 0 }[direction];
       return `<strong>${motorNames[direction]}</strong><small>${directionPin} ${directionLevel} · ШІМ ${pwmPin} ${pwm}/255</small>`;
@@ -500,7 +519,7 @@
       get('next').disabled = index === frames.length - 1;
       get('phase').textContent = frame.phase;
       rayRows.forEach(({ row, value }, number) => {
-        const sample = frame.scan[number];
+        const sample = frame.scan.find(reading => reading.angle === angles[number]);
         row.classList.toggle('current', sample !== undefined && sample === frame.current);
         value.textContent = distanceLabel(sample?.distance);
       });
@@ -511,11 +530,11 @@
       get('echo').textContent = latest === undefined
         ? 'Очікування сигналу ECHO'
         : `Останній вимір · серво ${90 - latest.angle}° · ECHO ${latest.echoUs === null ? 'відсутнє' : `${latest.echoUs} мкс`}`;
-      get('drive-status').textContent = frame.drive?.duration ? 'Подано команду на рух' : 'Привід зупинено';
+      get('drive-status').textContent = frame.drive?.kind && frame.drive.kind !== 'stop' ? 'Подано команду на рух' : 'Привід зупинено';
       get('commands').innerHTML = frame.commands.length ? frame.commands.map(command => {
         const readings = command.scan.map(sample => `<span><b>${90 - sample.angle}°</b> · ${distanceLabel(sample.distance)}</span>`).join('');
         const timing = command.duration ? ` · ${command.duration.toFixed(2).replace('.', ',')} с` : '';
-        return `<tr><td>${command.cycle}</td><td><div class="range-values">${readings || '—'}</div></td><td class="decision"><strong>${command.label}${timing}</strong><small>${command.reason}</small></td><td class="motor">${motorMarkup(command.left, 'D2', 'D5')}</td><td class="motor">${motorMarkup(command.right, 'D4', 'D6')}</td></tr>`;
+        return `<tr><td>${command.cycle || 'Ручний'}</td><td><div class="range-values">${readings || '—'}</div></td><td class="decision"><strong>${command.label}${timing}</strong><small>${command.reason}</small></td><td class="motor">${motorMarkup(command.left, 'D2', 'D5', command.effort)}</td><td class="motor">${motorMarkup(command.right, 'D4', 'D6', command.effort)}</td></tr>`;
       }).join('') : '<tr><td colspan="5">Рішення з’явиться після вимірювання в п’яти напрямках.</td></tr>';
       drawMap(frame);
     }
@@ -552,6 +571,12 @@
     get('outline').addEventListener('change', () => drawMap(frames[index]));
     new ResizeObserver(() => drawMap(frames[index])).observe(canvas);
     render();
+    // Поза локальним мостом цей HTML залишається самодостатньою симуляцією.
+    if (location.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(location.hostname)) {
+      const liveScript = document.createElement('script');
+      liveScript.src = '/live.js';
+      document.head.append(liveScript);
+    }
   </script>
 </body>
 </html>

@@ -1,0 +1,252 @@
+#include <Arduino.h>
+#include <Servo.h>
+
+// Штатні контакти Keyestudio KS0559 / KS0559F, Project 17.
+const uint8_t leftDir = 2, leftPwm = 5;
+const uint8_t rightDir = 4, rightPwm = 6;
+const uint8_t servoPin = A3, trigPin = 12, echoPin = 13;
+
+// Початкові значення. Після вимірювань уточніть їх разом із параметрами bridge.py.
+const uint8_t effort = 125;
+const uint16_t forwardMs = 700;  // Номінально 14 см за 20 см/с.
+const uint16_t left35Ms = 389, left70Ms = 778;
+const uint16_t right35Ms = 389, right70Ms = 778;
+const uint16_t servoSettleMs = 300;
+const uint16_t heartbeatLimitMs = 1100;
+const uint16_t manualLimitMs = 420;
+const uint8_t maxCycles = 27;
+const int8_t scanAngles[] = {-70, -35, 0, 35, 70};
+const uint8_t scanCount = sizeof(scanAngles) / sizeof(scanAngles[0]);
+
+enum Phase : uint8_t { IDLE, SCAN, CENTER, DRIVE, SETTLE, MANUAL };
+enum StopReason : uint8_t { OPERATOR = 1, LINK_TIMEOUT, NO_CLEARANCE, GUARD_NEAR, LIMIT, GUARD_NO_ECHO };
+
+Servo scanner;
+Phase phase = IDLE;
+uint32_t phaseSince = 0, driveSince = 0, lastGuard = 0, lastHeartbeat = 0;
+uint32_t lastManual = 0;
+uint8_t cycle = 0, scanIndex = 0, failedGuard = 0;
+int16_t ranges[scanCount];
+int8_t motion = 0;  // 1 і -1 — рух, інші від’ємні й додатні коди — повороти.
+uint16_t motionMs = 0;
+bool heartbeatSeen = false;
+
+void printEvent(char type, uint32_t now) {
+  Serial.print(type);
+  Serial.print(',');
+  Serial.print(now);
+}
+
+void motor(uint8_t directionPin, uint8_t pwmPin, int8_t direction) {
+  analogWrite(pwmPin, 0);
+  digitalWrite(directionPin, direction > 0 ? HIGH : LOW);
+  if (direction != 0) analogWrite(pwmPin, direction > 0 ? 255 - effort : effort);
+}
+
+void setDrive(int8_t code) {
+  int8_t left = 0, right = 0;
+  if (code != 0) {
+    left = code < 0 ? -1 : 1;
+    right = code == -1 || code > 1 ? -1 : 1;
+  }
+  motor(leftDir, leftPwm, left);
+  motor(rightDir, rightPwm, right);
+}
+
+void pointSensor(int8_t relativeAngle) {
+  scanner.write(90 - relativeAngle);
+}
+
+uint16_t readEcho() {
+  digitalWrite(trigPin, LOW);
+  delayMicroseconds(2);
+  digitalWrite(trigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+  const uint32_t echo = pulseIn(echoPin, HIGH, 12000UL);
+  return echo >= 116 && echo <= 10440 ? static_cast<uint16_t>(echo) : 0;
+}
+
+void beginScan() {
+  scanIndex = 0;
+  pointSensor(scanAngles[0]);
+  phaseSince = millis();
+  phase = SCAN;
+}
+
+void finishDrive() {
+  setDrive(0);
+  const uint32_t now = millis();
+  if (phase != MANUAL) phase = SETTLE;
+  phaseSince = now;
+  printEvent('M', now);
+  Serial.print(','); Serial.print(cycle);
+  Serial.print(','); Serial.print(motion);
+  Serial.print(','); Serial.println(now - driveSince);
+  motion = 0;
+}
+
+void stopRun(StopReason reason) {
+  if (phase == DRIVE || (phase == MANUAL && motion != 0)) finishDrive();
+  setDrive(0);
+  motion = 0;
+  phase = IDLE;
+  heartbeatSeen = false;
+  pointSensor(0);
+  printEvent('X', millis());
+  Serial.print(','); Serial.println(reason);
+}
+
+void startRun(bool manual) {
+  cycle = manual ? 0 : 1;
+  printEvent('B', millis());
+  Serial.print(','); Serial.println(manual ? 1 : 0);
+  if (manual) {
+    pointSensor(0);
+    phaseSince = millis();
+    lastGuard = phaseSince;
+    phase = MANUAL;
+  } else beginScan();
+}
+
+void reportEcho(int8_t angle, uint16_t echo) {
+  printEvent('E', millis());
+  Serial.print(','); Serial.print(cycle);
+  Serial.print(','); Serial.print(angle);
+  Serial.print(','); Serial.println(echo);
+}
+
+void applyMotion(uint16_t duration) {
+  setDrive(motion);
+  driveSince = millis();
+  lastGuard = driveSince;
+  failedGuard = 0;
+  printEvent('D', driveSince);
+  Serial.print(','); Serial.print(cycle);
+  Serial.print(','); Serial.print(motion);
+  Serial.print(','); Serial.print(effort);
+  Serial.print(','); Serial.println(duration);
+}
+
+void manualCommand(int8_t code) {
+  if (phase != MANUAL || millis() - lastHeartbeat >= heartbeatLimitMs) return;
+  lastManual = millis();
+  if (code == motion) return;
+  if (motion != 0) finishDrive();
+  if (code == 0) return;
+  // Перший рух уперед починаємо після встановлення датчика прямо.
+  if (code == 1 && millis() - phaseSince < 110) return;
+  motion = code;
+  applyMotion(0);
+}
+
+void readCommands() {
+  // Обмеження не дає потоку UART затримати перевірку зупинки.
+  for (uint8_t count = 0; count < 16 && Serial.available(); ++count) {
+    switch (Serial.read()) {
+      case 'Q': Serial.println(F("R,2")); break;
+      case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
+      case 'B': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(false); break;
+      case 'J': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(true); break;
+      case 'F': manualCommand(1); break;
+      case 'V': manualCommand(-1); break;
+      case 'L': manualCommand(-90); break;
+      case 'R': manualCommand(90); break;
+      case 'N': manualCommand(0); break;
+      case 'S': stopRun(OPERATOR); break;
+    }
+  }
+}
+
+void chooseMotion() {
+  const int16_t front = ranges[2], leftNear = ranges[1], rightNear = ranges[3];
+  if (front >= 30 && (leftNear < 0 || leftNear >= 19) && (rightNear < 0 || rightNear >= 19)) {
+    motion = 1;
+    motionMs = forwardMs;
+  } else {
+    // Більша вага діагонального виміру, як у вебсимуляції.
+    const int16_t leftScore = 55 * max(leftNear, 0) + 45 * max(ranges[0], 0);
+    const int16_t rightScore = 55 * max(rightNear, 0) + 45 * max(ranges[4], 0);
+    if (max(leftScore, rightScore) < 2100) {
+      stopRun(NO_CLEARANCE);
+      return;
+    }
+    const bool left = leftScore > rightScore;
+    const bool shortTurn = (left ? leftNear : rightNear) >= 30;
+    motion = (left ? -1 : 1) * (shortTurn ? 35 : 70);
+    motionMs = left ? (shortTurn ? left35Ms : left70Ms) : (shortTurn ? right35Ms : right70Ms);
+  }
+  pointSensor(0);
+  phaseSince = millis();
+  phase = CENTER;
+}
+
+void checkForwardGuard(uint32_t now) {
+  lastGuard = now;
+  const uint16_t echo = readEcho();
+  if (echo && echo < 18 * 58) stopRun(GUARD_NEAR);
+  else if (echo) failedGuard = 0;
+  else if (++failedGuard >= 2) stopRun(GUARD_NO_ECHO);
+}
+
+void setup() {
+  pinMode(leftDir, OUTPUT); pinMode(leftPwm, OUTPUT);
+  pinMode(rightDir, OUTPUT); pinMode(rightPwm, OUTPUT);
+  setDrive(0);
+  pinMode(trigPin, OUTPUT);
+  digitalWrite(trigPin, LOW);
+  pinMode(echoPin, INPUT);
+  // Межі 500–2480 мкс відповідають штатній формулі 500 + 11 * кут.
+  scanner.attach(servoPin, 500, 2480);
+  pointSensor(0);
+  Serial.begin(9600);
+}
+
+void loop() {
+  readCommands();
+  const uint32_t now = millis();
+  if (phase == IDLE) return;
+  if (now - lastHeartbeat >= heartbeatLimitMs) {
+    stopRun(LINK_TIMEOUT);
+    return;
+  }
+  switch (phase) {
+    case SCAN: {
+      if (now - phaseSince < servoSettleMs) break;
+      const uint16_t echo = readEcho();
+      ranges[scanIndex] = echo ? echo / 58 : -1;
+      reportEcho(scanAngles[scanIndex], echo);
+      if (++scanIndex == scanCount) chooseMotion();
+      else {
+        pointSensor(scanAngles[scanIndex]);
+        phaseSince = millis();
+      }
+      break;
+    }
+    case CENTER:
+      if (now - phaseSince >= servoSettleMs) {
+        phase = DRIVE;
+        applyMotion(motionMs);
+      }
+      break;
+    case DRIVE:
+      if (now - driveSince >= motionMs) finishDrive();
+      else if (motion == 1 && now - lastGuard >= 80 && motionMs - (now - driveSince) > 12) checkForwardGuard(now);
+      break;
+    case SETTLE:
+      if (now - phaseSince >= 120) {
+        if (cycle == maxCycles) stopRun(LIMIT);
+        else { ++cycle; beginScan(); }
+      }
+      break;
+    case MANUAL:
+      if (motion != 0 && now - lastManual >= manualLimitMs) finishDrive();
+      else if (motion == 1 && now - lastGuard >= 80) checkForwardGuard(now);
+      else if (motion == 0 && now - lastGuard >= 320 && now - phaseSince >= servoSettleMs) {
+        lastGuard = now;
+        reportEcho(0, readEcho());
+      }
+      break;
+    case IDLE: break;
+  }
+}
