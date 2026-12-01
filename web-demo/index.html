@@ -104,6 +104,19 @@
     .decision { width: 34%; }
     .motor { width: 17%; }
     .note { margin: 12px 2px 0; color: var(--muted); font-size: .88rem; }
+    .controller-heading { display: none; }
+    #open-display { background: #24435a; }
+    #display-state, #projection-state { margin: 0; color: var(--muted); font-size: .88rem; }
+    body[data-screen="controller"] .controller-heading { display: inline; }
+    body[data-screen="controller"] :is(.brand, h1, .intro, .map-heading, .map-area, .legend, .telemetry, .note) { display: none; }
+    body[data-screen="presentation"] .wrap { width: min(100% - 40px, 1800px); }
+    body[data-screen="presentation"] main { padding-block: 16px 20px; }
+    body[data-screen="presentation"] h1 { font-size: clamp(1.8rem, 4vh, 3.25rem); margin-bottom: 14px; }
+    body[data-screen="presentation"] :is(.intro, .transport, .map-settings label, #open-display, #display-state, .note) { display: none; }
+    body[data-screen="presentation"] canvas { height: clamp(230px, calc(100vh - 375px), 900px); }
+    body[data-screen="presentation"] .table-wrap { max-height: 185px; overflow: auto; }
+    body[data-screen="presentation"] thead { position: sticky; top: 0; }
+    :fullscreen #fullscreen-display { display: none; }
     .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
     @media (max-width: 820px) {
       .wrap { width: calc(100% - 38px); }
@@ -123,6 +136,7 @@
       .rays dd { text-align: center; }
       .panel-head, .legend, .transport { padding-inline: 12px; }
       .timeline { flex-basis: 100%; margin-left: 0; }
+      body[data-screen="presentation"] .wrap { width: calc(100% - 24px); }
     }
   </style>
 </head>
@@ -146,12 +160,16 @@
 
     <section class="panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title">Карта, яку будує машинка</h2>
+        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
           <label id="arena-picker">Полігон <select id="arena"><option value="boxes">Дві коробки</option><option value="passage">Вузький прохід</option></select></label>
           <label id="outline-picker"><input id="outline" type="checkbox"> Показати контури полігону</label>
+          <button id="open-display" type="button">Відкрити екран показу</button>
+          <button id="fullscreen-display" type="button" title="Або двічі клацніть по екрану" hidden>На весь екран</button>
+          <p id="display-state" role="status" hidden></p>
+          <p id="projection-state" role="status" hidden></p>
         </div>
       </header>
       <div class="map-area">
@@ -426,6 +444,15 @@
     const context = canvas.getContext('2d');
     const timeline = get('timeline');
     const play = get('play');
+    const displayToken = new URLSearchParams(window.location.hash.slice(1)).get('display');
+    const presenting = /^[a-f0-9]{32}$/.test(displayToken ?? '');
+    const localFile = window.location.protocol === 'file:';
+    const displayOrigin = localFile ? '*' : window.location.origin;
+    const displayChannel = 'mashynka-display-v3';
+    let displayWindow = null;
+    let activeDisplayToken = '';
+    let displayReady = false;
+    let displayTimer = null;
     const rayRows = angles.map(angle => {
       const row = document.createElement('div');
       const term = document.createElement('dt');
@@ -436,8 +463,11 @@
       return { row, value };
     });
     let arena = arenas.boxes;
-    let frames = buildRun(arena);
-    let index = 1;
+    let frames = presenting ? [{
+      phase: 'Очікування даних від пульта', pose: { x: 38, y: 90, heading: 0 }, trace: [], scan: [],
+      current: null, drive: null, grid: new Int8Array(columns * rows), commands: [],
+    }] : buildRun(arena);
+    let index = presenting ? 0 : 1;
     let timer = null;
 
     function drawMap(frame) {
@@ -545,10 +575,12 @@
       context.stroke();
     }
 
+    const markupText = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
     function motorMarkup(direction, directionPin, pwmPin, effort = 125) {
       const directionLevel = direction === 'forward' ? 'HIGH' : 'LOW';
       const pwm = { forward: 255 - effort, back: effort, stop: 0 }[direction];
-      return `<strong>${motorNames[direction]}</strong><small>${directionPin} ${directionLevel} · ШІМ ${pwmPin} ${pwm}/255</small>`;
+      return `<strong>${markupText(motorNames[direction])}</strong><small>${directionPin} ${directionLevel} · ШІМ ${pwmPin} ${markupText(pwm)}/255</small>`;
     }
 
     function render() {
@@ -571,13 +603,106 @@
       get('echo').textContent = latest === undefined
         ? 'Очікування сигналу ECHO'
         : `Останній вимір · серво ${90 - latest.angle}° · ECHO ${latest.echoUs === null ? 'відсутнє' : `${latest.echoUs} мкс`}`;
-      get('drive-status').textContent = frame.drive?.kind && frame.drive.kind !== 'stop' ? 'Подано команду на рух' : 'Привід зупинено';
+      get('drive-status').textContent = frame.phase === 'Керування перервано' && frame.drive
+        ? 'Очікується зупинка після втрати зв’язку'
+        : frame.drive?.kind && frame.drive.kind !== 'stop' ? 'Подано команду на рух' : 'Привід зупинено';
       get('commands').innerHTML = frame.commands.length ? frame.commands.map(command => {
-        const readings = command.scan.map(sample => `<span><b>${90 - sample.angle}°</b> · ${distanceLabel(sample.distance)}</span>`).join('');
-        const timing = command.duration ? ` · ${command.duration.toFixed(2).replace('.', ',')} с` : '';
-        return `<tr><td>${command.cycle || 'Ручний'}</td><td><div class="range-values">${readings || '—'}</div></td><td class="decision"><strong>${command.label}${timing}</strong><small>${command.reason}</small></td><td class="motor">${motorMarkup(command.left, 'D2', 'D5', command.effort)}</td><td class="motor">${motorMarkup(command.right, 'D4', 'D6', command.effort)}</td></tr>`;
+        const readings = command.scan.map(sample => `<span><b>${90 - sample.angle}°</b> · ${markupText(distanceLabel(sample.distance))}</span>`).join('');
+        const timing = Number.isFinite(command.duration) && command.duration ? ` · ${command.duration.toFixed(2).replace('.', ',')} с` : '';
+        return `<tr><td>${markupText(command.cycle || 'Ручний')}</td><td><div class="range-values">${readings || '—'}</div></td><td class="decision"><strong>${markupText(command.label)}${timing}</strong><small>${markupText(command.reason)}</small></td><td class="motor">${motorMarkup(command.left, 'D2', 'D5', command.effort)}</td><td class="motor">${motorMarkup(command.right, 'D4', 'D6', command.effort)}</td></tr>`;
       }).join('') : '<tr><td colspan="5">Рішення з’явиться після вимірювання в п’яти напрямках.</td></tr>';
       drawMap(frame);
+      publishDisplay(frame);
+    }
+
+    function matchesDisplay(event, source, token) {
+      const matchingOrigin = localFile ? event.origin === 'null' || event.origin === 'file://' : event.origin === displayOrigin;
+      return source !== null && event.source === source && matchingOrigin
+        && event.data?.channel === displayChannel && event.data.token === token;
+    }
+
+    function publishDisplay(frame) {
+      if (!displayReady || !displayWindow || displayWindow.closed) return;
+      displayWindow.postMessage({
+        channel: displayChannel, token: activeDisplayToken, type: 'frame', frame,
+        source: get('source-badge').textContent, arena: get('arena').value, outline: get('outline').checked,
+      }, displayOrigin);
+    }
+
+    function displayNotice(id, text) {
+      const notice = get(id);
+      notice.textContent = text;
+      notice.hidden = !text;
+    }
+
+    function resetDisplay() {
+      window.clearInterval(displayTimer);
+      displayWindow = displayTimer = null;
+      activeDisplayToken = '';
+      displayReady = false;
+      delete document.body.dataset.screen;
+      get('open-display').textContent = 'Відкрити екран показу';
+    }
+
+    function openDisplay() {
+      if (displayWindow && !displayWindow.closed) {
+        displayWindow.focus();
+        return;
+      }
+      resetDisplay();
+      activeDisplayToken = Array.from(crypto.getRandomValues(new Uint32Array(4)), number => number.toString(16).padStart(8, '0')).join('');
+      const address = new URL(window.location.href);
+      address.hash = `display=${activeDisplayToken}`;
+      displayWindow = window.open(address.href, '_blank', 'popup,width=1160,height=800');
+      if (!displayWindow) {
+        displayNotice('display-state', 'Дозвольте спливні вікна й повторіть спробу.');
+        return;
+      }
+      displayNotice('display-state', 'Відкриваємо екран показу…');
+      displayTimer = window.setInterval(() => {
+        if (!displayWindow.closed) return;
+        resetDisplay();
+        displayNotice('display-state', '');
+        render();
+      }, 400);
+    }
+
+    function setupPresentation() {
+      document.body.dataset.screen = 'presentation';
+      document.title = 'Екран показу · Електроніка, НТУ «ХПІ»';
+      const controller = window.opener;
+      let receivedFrame = false;
+      displayNotice('projection-state', controller ? 'Очікуємо дані від пульта…' : 'Відкрийте екран показу з пульта керування.');
+      get('fullscreen-display').hidden = false;
+      window.addEventListener('message', event => {
+        if (!matchesDisplay(event, controller, displayToken) || event.data.type !== 'frame') return;
+        const { frame, source, arena: arenaName, outline } = event.data;
+        if (!(frame?.grid instanceof Int8Array) || frame.grid.length !== columns * rows
+            || !Array.isArray(frame.trace) || !Array.isArray(frame.scan) || !Array.isArray(frame.commands) || !frame.pose) return;
+        frames = [frame];
+        index = 0;
+        if (Object.hasOwn(arenas, arenaName)) arena = arenas[arenaName];
+        get('outline').checked = outline === true;
+        get('source-badge').textContent = source;
+        if (!receivedFrame) displayNotice('projection-state', '');
+        receivedFrame = true;
+        render();
+      });
+      controller?.postMessage({ channel: displayChannel, type: 'ready', token: displayToken }, displayOrigin);
+
+      async function toggleFullscreen() {
+        try {
+          if (document.fullscreenElement) await document.exitFullscreen();
+          else await document.documentElement.requestFullscreen();
+          if (receivedFrame) displayNotice('projection-state', '');
+        } catch (error) {
+          displayNotice('projection-state', 'Не вдалося розгорнути вікно. Спробуйте F11.');
+        }
+      }
+      get('fullscreen-display').addEventListener('click', toggleFullscreen);
+      document.addEventListener('dblclick', event => {
+        if (!event.target.closest?.('button, a')) void toggleFullscreen();
+      });
     }
 
     function pause() {
@@ -591,31 +716,50 @@
       render();
     }
 
-    play.addEventListener('click', () => {
-      if (timer !== null) { pause(); return; }
-      if (index === frames.length - 1) seek(0);
-      play.textContent = 'Пауза';
-      timer = window.setInterval(() => {
-        seek(index + 1);
-        if (index === frames.length - 1) pause();
-      }, 350);
-    });
-    get('next').addEventListener('click', () => { pause(); seek(index + 1); });
-    get('reset').addEventListener('click', () => { pause(); seek(0); });
-    timeline.addEventListener('input', () => { pause(); seek(Number(timeline.value)); });
-    get('arena').addEventListener('change', event => {
-      pause();
-      arena = arenas[event.target.value];
-      frames = buildRun(arena);
-      seek(0);
-    });
-    get('outline').addEventListener('change', () => drawMap(frames[index]));
+    if (presenting) {
+      setupPresentation();
+    } else {
+      get('open-display').addEventListener('click', openDisplay);
+      window.addEventListener('message', event => {
+        if (!matchesDisplay(event, displayWindow, activeDisplayToken) || event.data.type !== 'ready') return;
+        displayReady = true;
+        document.body.dataset.screen = 'controller';
+        displayNotice('display-state', '');
+        get('open-display').textContent = 'Перейти до екрана показу';
+        publishDisplay(frames[index]);
+      });
+      window.addEventListener('pagehide', () => {
+        displayWindow?.close();
+        resetDisplay();
+      });
+      play.addEventListener('click', () => {
+        if (timer !== null) { pause(); return; }
+        if (index === frames.length - 1) seek(0);
+        play.textContent = 'Пауза';
+        timer = window.setInterval(() => {
+          seek(index + 1);
+          if (index === frames.length - 1) pause();
+        }, 350);
+      });
+      get('next').addEventListener('click', () => { pause(); seek(index + 1); });
+      get('reset').addEventListener('click', () => { pause(); seek(0); });
+      timeline.addEventListener('input', () => { pause(); seek(Number(timeline.value)); });
+      get('arena').addEventListener('change', event => {
+        pause();
+        arena = arenas[event.target.value];
+        frames = buildRun(arena);
+        seek(0);
+      });
+      get('outline').addEventListener('change', () => render());
+    }
     new ResizeObserver(() => drawMap(frames[index])).observe(canvas);
     render();
   </script>
   <script>
     (() => {
       'use strict';
+
+      if (presenting) return;
     
       const picker = get('data-source');
       const modeSelect = get('live-mode');
@@ -662,7 +806,7 @@
       let retreatCount = 0;
       let runMode = null;
       let frame = emptyFrame();
-      let demo;
+      let demo = { frames, index, outline: get('outline').checked };
     
       function emptyFrame() {
         const pose = { x: 38, y: 90, heading: 0 };
@@ -791,7 +935,6 @@
           frames = [frame];
           index = 0;
           render();
-          if (!ready && frame.drive) get('drive-status').textContent = 'Очікується зупинка після втрати зв’язку';
         }
       }
     
