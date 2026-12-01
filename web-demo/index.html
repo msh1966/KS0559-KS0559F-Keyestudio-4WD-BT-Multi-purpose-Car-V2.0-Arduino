@@ -774,8 +774,9 @@
     
       function closeLink(notice) {
         const wasActive = runMode !== null || starting;
+        const linked = device;
         controlEpoch += 1;
-        maintaining = starting = ending = ready = holdBusy = repeatHold = false;
+        maintaining = connecting = starting = ending = ready = holdBusy = repeatHold = false;
         held = partialLine = '';
         discardLine = false;
         runMode = null;
@@ -783,16 +784,18 @@
         for (const waiter of waiters) waiter.reject(Error(notice));
         waiters = [];
         receiver?.removeEventListener('characteristicvaluechanged', onNotification);
-        device?.removeEventListener('gattserverdisconnected', onDisconnected);
-        if (device?.gatt.connected) device.gatt.disconnect();
+        linked?.removeEventListener('gattserverdisconnected', onDisconnected);
         receiver = writer = device = null;
+        linked?.gatt.disconnect();
         writeTail = Promise.resolve();
         message = notice;
         if (wasActive) frame.phase = 'Керування перервано';
         display();
       }
     
-      function onDisconnected() { closeLink('Bluetooth від’єднано. Під’єднайте машинку знову.'); }
+      function onDisconnected(event) {
+        if (event.target === device) closeLink('Bluetooth від’єднано. Під’єднайте машинку знову.');
+      }
     
       function parseLine(line) {
         if (line === 'R,2') return { kind: 'hello' };
@@ -892,48 +895,63 @@
           if (device) closeLink('Bluetooth від’єднано.');
           return;
         }
+        const epoch = ++controlEpoch;
         connecting = true;
         message = 'Виберіть DX‑BT24 у вікні браузера.';
         display();
         let selected = false;
         try {
-          device = await navigator.bluetooth.requestDevice({
+          const selectedDevice = await navigator.bluetooth.requestDevice({
             filters: [{ services: [serviceId] }, { namePrefix: 'DX-BT24' }, { namePrefix: 'BT24' }],
             optionalServices: [serviceId],
           });
+          if (epoch !== controlEpoch) return;
+          device = selectedDevice;
           selected = true;
           device.addEventListener('gattserverdisconnected', onDisconnected);
           message = 'Перевіряємо зв’язок із прошивкою…';
           display();
           const gatt = await device.gatt.connect();
+          if (epoch !== controlEpoch) {
+            if (selectedDevice !== device) gatt.disconnect();
+            return;
+          }
           const service = await gatt.getPrimaryService(serviceId);
+          if (epoch !== controlEpoch) return;
           const chars = await service.getCharacteristics();
+          if (epoch !== controlEpoch) return;
           receiver = chars.find(item => item.uuid === notifyId && (item.properties.notify || item.properties.indicate));
           if (!receiver) throw Error('У модулі не знайдено каналу FFE1 для телеметрії.');
           receiver.addEventListener('characteristicvaluechanged', onNotification);
           await receiver.startNotifications();
+          if (epoch !== controlEpoch) return;
           let confirmed = false;
           for (const id of [writeId, notifyId]) {
             writer = chars.find(item => item.uuid === id && (item.properties.write || item.properties.writeWithoutResponse));
             if (!writer) continue;
             try {
               await exchange(() => write('Q'), record => record.kind === 'hello');
+              if (epoch !== controlEpoch) return;
               confirmed = true;
               break;
             } catch (error) {
+              if (epoch !== controlEpoch) return;
               if (error.name === 'TimeoutError' || !device?.gatt.connected) throw error;
             }
           }
           if (!confirmed) throw Error('DX‑BT24 знайдено. Перевірте, чи завантажено скетч MashynkaMap.');
           await exchange(() => write('S'), record => record.kind === 'end');
+          if (epoch !== controlEpoch) return;
           ready = true;
           frame = emptyFrame();
           message = `Під’єднано · ${device.name || 'DX‑BT24'}`;
         } catch (error) {
-          closeLink(!selected && error.name === 'NotFoundError' ? 'Вибір модуля скасовано.' : error.message);
+          if (epoch === controlEpoch) closeLink(!selected && error.name === 'NotFoundError' ? 'Вибір модуля скасовано.' : error.message);
         } finally {
-          connecting = false;
-          display();
+          if (epoch === controlEpoch) {
+            connecting = false;
+            display();
+          }
         }
       }
     
@@ -1047,7 +1065,8 @@
         if (document.hidden && (runMode !== null || starting)) void stop();
       });
       window.addEventListener('pagehide', () => {
-        if (runMode !== null || starting) void stop();
+        // Сторінка може закритися раніше, ніж завершиться запис у BLE.
+        if (device || connecting) closeLink('Bluetooth від’єднано. Під’єднайте машинку знову.');
       });
       window.setInterval(() => pulse(), 160);
       get('source-picker').hidden = false;
