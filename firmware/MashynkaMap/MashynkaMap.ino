@@ -17,6 +17,8 @@ const uint16_t right35Ms = 389, right70Ms = 778;
 const uint16_t servoSettleMs = 300;
 const uint16_t heartbeatLimitMs = 1100;
 const uint16_t manualLimitMs = 420;
+const uint16_t overrideIdleMs = 1000;
+const uint16_t progressIntervalMs = 200;
 const uint8_t guardDistanceCm = 18;
 const uint8_t forwardDistanceCm = 30;
 const uint8_t diagonalDistanceCm = 19;
@@ -24,19 +26,24 @@ const int8_t scanAngles[] = {-70, -35, 0, 35, 70};
 const uint8_t scanCount = sizeof(scanAngles) / sizeof(scanAngles[0]);
 
 enum Phase : uint8_t { IDLE, SCAN, CENTER, DRIVE, SETTLE, MANUAL };
-enum StopReason : uint8_t { OPERATOR = 1, LINK_TIMEOUT, NO_CLEARANCE, GUARD_NEAR, LIMIT, GUARD_NO_ECHO };
+enum StopReason : uint8_t { OPERATOR = 1, LINK_TIMEOUT, NO_CLEARANCE };
 
 Servo scanner;
 Phase phase = IDLE;
 uint32_t phaseSince = 0, driveSince = 0, lastGuard = 0, lastHeartbeat = 0;
 uint32_t lastManual = 0;
+uint32_t lastProgress = 0, lastMovingEcho = 0;
+uint32_t overrideIdleSince = 0;
 uint32_t cycle = 0;
-uint8_t scanIndex = 0, failedGuard = 0, retreatCount = 0;
+uint8_t scanIndex = 0, retreatCount = 0;
 int16_t ranges[scanCount];
 int8_t motion = 0;  // 1 і -1 — рух, інші від’ємні й додатні коди — повороти.
 uint16_t motionMs = 0;
 bool heartbeatSeen = false;
 bool avoidPending = false;
+bool temporaryManual = false;
+bool overrideReleased = false;
+bool manualForwardBlocked = false;
 
 void printEvent(char type, uint32_t now) {
   Serial.print(type);
@@ -81,15 +88,19 @@ void beginScan() {
   phase = SCAN;
 }
 
+void reportMovement(char event, uint32_t now) {
+  printEvent(event, now);
+  Serial.print(','); Serial.print(cycle);
+  Serial.print(','); Serial.print(motion);
+  Serial.print(','); Serial.println(now - driveSince);
+}
+
 void finishDrive() {
   setDrive(0);
   const uint32_t now = millis();
   if (phase != MANUAL) phase = SETTLE;
   phaseSince = now;
-  printEvent('M', now);
-  Serial.print(','); Serial.print(cycle);
-  Serial.print(','); Serial.print(motion);
-  Serial.print(','); Serial.println(now - driveSince);
+  reportMovement('M', now);
   motion = 0;
 }
 
@@ -99,23 +110,31 @@ void stopRun(StopReason reason) {
   motion = 0;
   phase = IDLE;
   heartbeatSeen = false;
+  temporaryManual = false;
   pointSensor(0);
   printEvent('X', millis());
   Serial.print(','); Serial.println(reason);
 }
 
+void beginManual() {
+  pointSensor(0);
+  phaseSince = millis();
+  lastGuard = phaseSince;
+  lastManual = phaseSince;
+  manualForwardBlocked = false;
+  overrideReleased = false;
+  phase = MANUAL;
+}
+
 void startRun(bool manual) {
   cycle = manual ? 0 : 1;
+  temporaryManual = false;
   avoidPending = false;
   retreatCount = 0;
   printEvent('B', millis());
   Serial.print(','); Serial.println(manual ? 1 : 0);
-  if (manual) {
-    pointSensor(0);
-    phaseSince = millis();
-    lastGuard = phaseSince;
-    phase = MANUAL;
-  } else beginScan();
+  if (manual) beginManual();
+  else beginScan();
 }
 
 void reportEcho(int8_t angle, uint16_t echo) {
@@ -129,7 +148,7 @@ void applyMotion(uint16_t duration) {
   setDrive(motion);
   driveSince = millis();
   lastGuard = driveSince;
-  failedGuard = 0;
+  lastProgress = lastMovingEcho = driveSince;
   printEvent('D', driveSince);
   Serial.print(','); Serial.print(cycle);
   Serial.print(','); Serial.print(motion);
@@ -137,14 +156,60 @@ void applyMotion(uint16_t duration) {
   Serial.print(','); Serial.println(duration);
 }
 
+void reportGuard(uint16_t echo) {
+  printEvent('G', millis());
+  Serial.print(','); Serial.print(cycle);
+  Serial.print(','); Serial.println(echo);
+}
+
+void reportMode(bool manual) {
+  printEvent('T', millis());
+  Serial.print(','); Serial.println(manual ? 1 : 0);
+}
+
 void manualCommand(int8_t code) {
-  if (phase != MANUAL || millis() - lastHeartbeat >= heartbeatLimitMs) return;
+  const uint32_t now = millis();
+  if (phase == IDLE || now - lastHeartbeat >= heartbeatLimitMs) return;
+  if (phase != MANUAL) {
+    if (code == 0) return;
+    if (phase == DRIVE) finishDrive();
+    motion = 0;
+    temporaryManual = true;
+    beginManual();
+    reportMode(true);
+  }
+  if (code == 0) {
+    if (motion != 0) finishDrive();
+    manualForwardBlocked = false;
+    // Свіжа нейтральна команда підтверджує, що пульт ще на зв’язку.
+    if (temporaryManual && !overrideReleased) {
+      overrideIdleSince = millis();
+      overrideReleased = true;
+    }
+    if (temporaryManual && millis() - overrideIdleSince >= overrideIdleMs) {
+      temporaryManual = false;
+      avoidPending = false;
+      retreatCount = 0;
+      ++cycle;
+      reportMode(false);
+      beginScan();
+    }
+    return;
+  }
   lastManual = millis();
+  overrideReleased = false;
+  if (code != 1) manualForwardBlocked = false;
   if (code == motion) return;
   if (motion != 0) finishDrive();
-  if (code == 0) return;
-  // Перший рух уперед починаємо після встановлення датчика прямо.
-  if (code == 1 && millis() - phaseSince < 110) return;
+  if (code == 1) {
+    if (manualForwardBlocked || millis() - phaseSince < servoSettleMs) return;
+    const uint16_t echo = readEcho();
+    if (echo && echo < guardDistanceCm * 58) {
+      manualForwardBlocked = true;
+      reportGuard(echo);
+      return;
+    }
+  }
   motion = code;
   applyMotion(0);
 }
@@ -153,7 +218,7 @@ void readCommands() {
   // Обмеження не дає потоку UART затримати перевірку зупинки.
   for (uint8_t count = 0; count < 16 && Serial.available(); ++count) {
     switch (Serial.read()) {
-      case 'Q': Serial.println(F("R,3")); break;
+      case 'Q': Serial.println(F("R,4")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'B': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(false); break;
       case 'J': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(true); break;
@@ -214,17 +279,21 @@ void checkAutoForwardGuard(uint32_t now) {
 
   finishDrive();  // SETTLE → SCAN → поворот або відступ. Поточний заїзд триває.
   avoidPending = true;
-  printEvent('G', millis());
-  Serial.print(','); Serial.print(cycle);
-  Serial.print(','); Serial.println(echo);
+  reportGuard(echo);
 }
 
 void checkManualForwardGuard(uint32_t now) {
   lastGuard = now;
   const uint16_t echo = readEcho();
-  if (echo && echo < guardDistanceCm * 58) stopRun(GUARD_NEAR);
-  else if (echo) failedGuard = 0;
-  else if (++failedGuard >= 2) stopRun(GUARD_NO_ECHO);
+  if (echo && echo < guardDistanceCm * 58) {
+    finishDrive();
+    manualForwardBlocked = true;
+    reportGuard(echo);
+  } else if (now - lastMovingEcho >= 240) {
+    lastMovingEcho = lastProgress = millis();
+    reportMovement('P', lastProgress);
+    reportEcho(0, echo);
+  }
 }
 
 void setup() {
@@ -290,5 +359,10 @@ void loop() {
       }
       break;
     case IDLE: break;
+  }
+  const uint32_t progressNow = millis();
+  if ((phase == DRIVE || phase == MANUAL) && motion != 0 && progressNow - lastProgress >= progressIntervalMs) {
+    lastProgress = progressNow;
+    reportMovement('P', progressNow);
   }
 }

@@ -160,7 +160,7 @@
 
     <section class="panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.1</span></h2>
+        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.2</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -206,7 +206,7 @@
         <button id="live-start" type="button" disabled>Запустити</button>
         <button id="live-stop" type="button" disabled>Стоп</button>
         <span class="link-state" id="live-status" role="status">Bluetooth від’єднано</span>
-        <p class="key-help" id="key-help" hidden><kbd>↑</kbd> уперед <kbd>↓</kbd> назад <kbd>←</kbd> ліворуч <kbd>→</kbd> праворуч. Відпустіть стрілку, щоб зупинити колеса.</p>
+        <p class="key-help" id="key-help" hidden><kbd>↑</kbd> уперед <kbd>↓</kbd> назад <kbd>←</kbd> ліворуч <kbd>→</kbd> праворуч. <span id="key-mode-help">Відпустіть стрілку, щоб зупинити колеса.</span></p>
         <details class="calibration">
           <summary>Калібрування карти</summary>
           <div class="calibration-fields">
@@ -235,7 +235,7 @@
       </div>
     </section>
     <p class="note" id="demo-note">Клітинка карти — 4 × 4 см. Кут серво 90° відповідає напряму прямо. ШІМ показує команду драйверу двигунів. Положення машинки в симуляції оцінюється за тривалістю руху за калібрувальною моделлю.</p>
-    <p class="note" id="live-note" hidden>Клітинка карти — 4 × 4 см. Положення оцінюється за тривалістю команд. Початок карти відповідає позначці 38 × 90 см, напрям уперед — праворуч.</p>
+    <p class="note" id="live-note" hidden>Клітинка карти — 4 × 4 см. Вікно карти рухається за машинкою. Положення оцінюється за тривалістю команд.</p>
   </main>
 
   <script>
@@ -314,25 +314,53 @@
       return column >= 0 && column < columns && row >= 0 && row < rows ? row * columns + column : -1;
     }
 
+    const worldKey = (column, row) => `${column},${row}`;
+
     function updateMap(grid, pose, sample) {
       if (sample.distance === null) return;
+      const sparse = grid instanceof Map;
+      const keyAt = sparse ? ({ x, y }) => worldKey(Math.floor(x / cellCm), Math.floor(y / cellCm)) : cellIndex;
+      const addScore = (key, amount) => {
+        if (!sparse) { grid[key] = clamp(grid[key] + amount, -4, 5); return; }
+        const score = clamp((grid.get(key) ?? 0) + amount, -4, 5);
+        if (score) grid.set(key, score);
+        else grid.delete(key);
+      };
       const origin = sensorPosition(pose);
       const heading = pose.heading + sample.angle;
       const free = new Set();
       for (let range = cellCm / 2; range < sample.distance - cellCm / 2; range += cellCm / 3) {
-        const cell = cellIndex(project(origin, heading, range));
-        if (cell >= 0) free.add(cell);
+        const cell = keyAt(project(origin, heading, range));
+        if (cell !== -1) free.add(cell);
       }
       const hits = new Map();
       for (const offset of [-6, 0, 6]) {
         const point = project(origin, heading + offset, Math.max(1, sample.distance - 0.6));
-        const cell = cellIndex(point);
-        if (cell >= 0) hits.set(cell, Math.max(hits.get(cell) ?? 0, offset === 0 ? 3 : 1));
+        const cell = keyAt(point);
+        if (cell !== -1) hits.set(cell, Math.max(hits.get(cell) ?? 0, offset === 0 ? 3 : 1));
       }
       for (const cell of free) {
-        if (!hits.has(cell)) grid[cell] = clamp(grid[cell] - 1, -4, 5);
+        if (!hits.has(cell)) addScore(cell, -1);
       }
-      for (const [cell, weight] of hits) grid[cell] = clamp(grid[cell] + weight, -4, 5);
+      for (const [cell, weight] of hits) addScore(cell, weight);
+    }
+
+    function followMap(frame, world) {
+      const margin = 32;
+      const follow = (position, origin, size) => {
+        if (position < origin + margin) return Math.floor((position - margin) / cellCm) * cellCm;
+        if (position > origin + size - margin) return Math.ceil((position - size + margin) / cellCm) * cellCm;
+        return origin;
+      };
+      const x = follow(frame.pose.x, frame.gridOrigin.x, widthCm);
+      const y = follow(frame.pose.y, frame.gridOrigin.y, heightCm);
+      frame.gridOrigin = { x, y };
+      frame.mappedCells = world.size;
+      for (let row = 0; row < rows; row++) {
+        for (let column = 0; column < columns; column++) {
+          frame.grid[row * columns + column] = world.get(worldKey(x / cellCm + column, y / cellCm + row)) ?? 0;
+        }
+      }
     }
 
     const distanceLabel = (distance) => distance === undefined ? '—' : distance === null ? 'Без відлуння' : `${distance} см`;
@@ -502,6 +530,7 @@
       for (let y = 0; y <= heightCm; y += cellCm) { context.moveTo(0, y); context.lineTo(widthCm, y); }
       context.stroke();
 
+      if (frame.gridOrigin) context.translate(-frame.gridOrigin.x, -frame.gridOrigin.y);
       if (get('outline').checked) {
         context.strokeStyle = '#e3c5f9';
         context.lineWidth = 1.3;
@@ -516,6 +545,7 @@
       context.setLineDash([2.6, 1.9]);
       context.beginPath();
       frame.trace.forEach((point, number) => number === 0 ? context.moveTo(point.x, point.y) : context.lineTo(point.x, point.y));
+      if (frame.trace.length) context.lineTo(frame.pose.x, frame.pose.y);
       context.stroke();
       context.setLineDash([]);
 
@@ -597,7 +627,9 @@
         value.textContent = distanceLabel(sample?.distance);
       });
       const mapped = frame.grid.reduce((total, score) => total + Number(score !== 0), 0);
-      get('coverage').textContent = `Обстежено ${Math.round(100 * mapped / frame.grid.length)}% клітинок`;
+      get('coverage').textContent = frame.mappedCells === undefined
+        ? `Обстежено ${Math.round(100 * mapped / frame.grid.length)}% клітинок`
+        : `Клітинок у карті: ${frame.mappedCells} · у вікні: ${mapped}`;
       get('map-description').textContent = `${frame.phase}. Обстежено ${mapped} клітинок. Положення відносно країв карти ${Math.round(frame.pose.x)} на ${Math.round(frame.pose.y)} сантиметрів.`;
       const latest = frame.current ?? frame.scan.at(-1);
       get('echo').textContent = latest === undefined
@@ -772,11 +804,9 @@
       const stopReasons = {
         1: 'Зупинка оператором', 2: 'Зупинка: втрачено зв’язок із комп’ютером',
         3: 'Зупинка: проїзд і поворот заблоковані',
-        4: 'Ручний режим · зупинка перед перешкодою ближче 18 см', 5: 'Завершено автоматичний заїзд',
-        6: 'Зупинка: немає відлуння під час руху вперед',
       };
       const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
-      const firmwareProtocol = 3;
+      const firmwareProtocol = 4;
       const serviceId = 0xffe0;
       const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
       const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
@@ -798,6 +828,7 @@
       let repeatHold = false;
       let controlEpoch = 0;
       let held = '';
+      const pressedKeys = new Set();
       let message = supported ? 'Bluetooth від’єднано' : 'Для Bluetooth відкрийте файл у Chrome або Edge.';
       let writeTail = Promise.resolve();
       let partialLine = '';
@@ -807,6 +838,7 @@
       let recoveryPending = null;
       let retreatCount = 0;
       let runMode = null;
+      const worldGrid = new Map();
       let frame = emptyFrame();
       let demo = { frames, index, outline: get('outline').checked };
     
@@ -814,16 +846,31 @@
         const pose = { x: 38, y: 90, heading: 0 };
         return {
           phase: 'Очікування початку заїзду', pose, trace: [pose], scan: [], current: null,
-          grid: new Int8Array(columns * rows), commands: [], drive: null,
+          grid: new Int8Array(columns * rows), gridOrigin: { x: 0, y: 0 }, mappedCells: 0, commands: [], drive: null,
         };
       }
     
       function log(command) {
         frame.commands = [command, ...frame.commands].slice(0, 4);
       }
+
+      function releaseAllKeys() {
+        pressedKeys.clear();
+        held = '';
+      }
+
+      function nextPose(origin, motion, seconds) {
+        if (Math.abs(motion) === 1) {
+          const speed = motion > 0 ? calibration[0] : calibration[3];
+          return { ...origin, ...project(origin, origin.heading, motion * speed * seconds) };
+        }
+        const rate = motion < 0 ? calibration[1] : calibration[2];
+        return { ...origin, heading: (origin.heading + Math.sign(motion) * rate * seconds) % 360 };
+      }
     
       function applyEvent(event) {
         if (event.kind === 'begin') {
+          worldGrid.clear();
           frame = emptyFrame();
           scanCycle = null;
           recoveryPending = null;
@@ -835,7 +882,7 @@
         if (event.kind === 'end') {
           maintaining = false;
           ending = false;
-          held = '';
+          releaseAllKeys();
           frame.drive = null;
           frame.current = null;
           if (runMode !== null) {
@@ -849,15 +896,27 @@
           return;
         }
         if (runMode === null) return;
+        if (event.kind === 'mode') {
+          runMode = event.mode === 1 ? 'manual' : 'auto';
+          scanCycle = null;
+          recoveryPending = null;
+          retreatCount = 0;
+          frame.scan = [];
+          frame.current = null;
+          frame.phase = runMode === 'manual' ? 'Ручне перехоплення · керування стрілками' : 'Авто · сканування після ручного керування';
+          return;
+        }
         if (event.kind === 'guard') {
-          const label = 'Гальмування перед об’їздом';
+          const manual = runMode === 'manual';
+          const label = manual ? 'Рух уперед заблоковано' : 'Гальмування перед об’їздом';
           const sample = { angle: 0, echoUs: event.echoUs, distance: Math.floor(event.echoUs / 58) };
-          recoveryPending = 'guard';
+          if (!manual) recoveryPending = 'guard';
           frame.current = sample;
-          frame.phase = 'Гальмування · готується сканування для повороту';
-          updateMap(frame.grid, frame.pose, sample);
-          log({ cycle: event.cycle, scan: [sample], kind: 'stop', label,
-                reason: `Попереду ${sample.distance} см. Заїзд триває: сканування, потім поворот або відступ.`, left: 'stop', right: 'stop' });
+          frame.phase = manual ? `Попереду ${sample.distance} см · уперед заблоковано` : 'Гальмування · готується сканування для повороту';
+          updateMap(worldGrid, frame.pose, sample);
+          const reason = manual ? `Попереду ${sample.distance} см. Доступні задній хід і повороти.`
+            : `Попереду ${sample.distance} см. Заїзд триває: сканування, потім поворот або відступ.`;
+          log({ cycle: manual ? 0 : event.cycle, scan: [sample], kind: 'stop', label, reason, left: 'stop', right: 'stop' });
           return;
         }
         if (event.kind === 'echo') {
@@ -869,8 +928,9 @@
                            distance: event.echoUs ? Math.floor(event.echoUs / 58) : null };
           frame.scan = [...frame.scan.filter(item => item.angle !== sample.angle), sample];
           frame.current = sample;
-          updateMap(frame.grid, frame.pose, sample);
-          frame.phase = runMode === 'auto' ? `Цикл ${event.cycle} · вимір ${frame.scan.length} із 5` : 'Ручний · вимір прямо';
+          updateMap(worldGrid, frame.pose, sample);
+          if (runMode === 'auto') frame.phase = `Цикл ${event.cycle} · вимір ${frame.scan.length} із 5`;
+          else if (!frame.drive && !frame.phase.startsWith('Попереду ')) frame.phase = 'Ручний · вимір прямо';
           return;
         }
         if (event.kind === 'drive') {
@@ -889,35 +949,38 @@
             cycle: event.cycle, scan: [...frame.scan], kind,
             label: runMode === 'auto' && turning ? `${label} на ${Math.abs(code)}°` : label,
             reason, duration: event.duration / 1000, effort: event.effort, motion: code,
+            startPose: frame.pose,
             left: code < 0 ? 'back' : 'forward', right: code === -1 || code > 1 ? 'back' : 'forward',
           };
           frame.current = null;
           frame.phase = drive.label;
           frame.drive = drive;
-          log(drive);
+          log(runMode === 'manual' ? { ...drive, cycle: 0 } : drive);
+          return;
+        }
+        if (event.kind === 'progress') {
+          if (frame.drive?.motion === event.motion && frame.drive.cycle === event.cycle) {
+            frame.pose = nextPose(frame.drive.startPose, event.motion, event.duration / 1000);
+            frame.current = null;
+          }
           return;
         }
         if (event.kind === 'moved') {
           const seconds = event.duration / 1000;
           const kind = event.motion;
-          if (Math.abs(kind) === 1) {
-            const speed = kind > 0 ? calibration[0] : calibration[3];
-            frame.pose = { ...frame.pose, ...project(frame.pose, frame.pose.heading, kind * speed * seconds) };
-            frame.trace.push(frame.pose);
-          } else {
-            const turnRate = kind < 0 ? calibration[1] : calibration[2];
-            frame.pose = { ...frame.pose, heading: (frame.pose.heading + Math.sign(kind) * turnRate * seconds) % 360 };
-          }
+          const origin = frame.drive?.motion === kind ? frame.drive.startPose : frame.pose;
+          frame.pose = nextPose(origin, kind, seconds);
+          if (Math.abs(kind) === 1) frame.trace.push(frame.pose);
           if (frame.drive?.motion === kind) {
             if (runMode === 'auto' && seconds >= frame.drive.duration) {
               if (kind === -1) recoveryPending = 'retreat';
               if (kind === 1) retreatCount = 0;
             }
             frame.drive.duration = seconds;
+            if (runMode === 'manual' && frame.commands[0]?.motion === kind) frame.commands[0].duration = seconds;
           }
           frame.drive = null;
-          frame.phase = frame.pose.x < 0 || frame.pose.x > widthCm || frame.pose.y < 0 || frame.pose.y > heightCm
-            ? 'Оцінка положення за межами карти' : 'Привід зупинено · положення оновлено';
+          frame.phase = 'Привід зупинено · положення оновлено';
         }
       }
     
@@ -932,8 +995,13 @@
         stopButton.disabled = !ready || !active || ending;
         modeSelect.disabled = active;
         sensors.forEach(input => { input.disabled = active; });
-        get('key-help').hidden = modeSelect.value !== 'manual';
+        get('key-help').hidden = false;
+        get('key-mode-help').textContent = modeSelect.value === 'auto'
+          ? runMode === 'manual' ? 'Ручне перехоплення. Автоматика повертається приблизно за секунду після відпускання всіх стрілок.'
+            : 'Під час автозаїзду стрілки тимчасово перехоплюють керування.'
+          : 'Відпустіть стрілку, щоб зупинити колеса.';
         if (inLiveMode()) {
+          followMap(frame, worldGrid);
           frames = [frame];
           index = 0;
           render();
@@ -945,7 +1013,8 @@
         const linked = device;
         controlEpoch += 1;
         maintaining = connecting = starting = ending = ready = holdBusy = repeatHold = false;
-        held = partialLine = '';
+        releaseAllKeys();
+        partialLine = '';
         discardLine = false;
         runMode = null;
         scanCycle = null;
@@ -972,7 +1041,9 @@
         if (!fields.every(field => /^-?\d{1,10}$/.test(field))) return null;
         const [time, cycle, what, value, duration] = fields.map(Number);
         if (time < 0 || time > 0xffffffff) return null;
-        if (type === 'B' && fields.length === 2 && (cycle === 0 || cycle === 1)) return { kind: 'begin', mode: cycle };
+        if ((type === 'B' || type === 'T') && fields.length === 2 && (cycle === 0 || cycle === 1)) {
+          return { kind: type === 'B' ? 'begin' : 'mode', mode: cycle };
+        }
         if (type === 'X' && fields.length === 2 && Object.hasOwn(stopReasons, cycle)) return { kind: 'end', reason: cycle };
         if (cycle < 0 || cycle > 0xffffffff) return null;
         if (type === 'G' && fields.length === 3 && what >= 116 && what < guardDistance * 58) {
@@ -985,8 +1056,8 @@
         if (type === 'D' && fields.length === 5 && value >= 1 && value <= 255 && duration >= 0) {
           return { kind: 'drive', cycle, motion: what, effort: value, duration };
         }
-        if (type === 'M' && fields.length === 4 && value >= 0 && value <= 0xffffffff) {
-          return { kind: 'moved', cycle, motion: what, duration: value };
+        if ((type === 'M' || type === 'P') && fields.length === 4 && value >= 0 && value <= 0xffffffff) {
+          return { kind: type === 'M' ? 'moved' : 'progress', cycle, motion: what, duration: value };
         }
         return null;
       }
@@ -1108,15 +1179,16 @@
               if (error.name === 'TimeoutError' || !device?.gatt.connected) throw error;
             }
           }
-          if (!hello) throw Error('DX‑BT24 знайдено. Перевірте, чи завантажено скетч MashynkaMap.ino з комплекту 3.1.');
+          if (!hello) throw Error('DX‑BT24 знайдено. Перевірте, чи завантажено скетч MashynkaMap.ino з комплекту 3.2.');
           if (hello.version !== firmwareProtocol) {
-            throw Error(`Версія протоколу прошивки — ${hello.version}. Завантажте MashynkaMap.ino з комплекту 3.1.`);
+            throw Error(`Версія протоколу прошивки — ${hello.version}. Завантажте MashynkaMap.ino з комплекту 3.2.`);
           }
           await exchange(() => write('S'), record => record.kind === 'end');
           if (epoch !== controlEpoch) return;
           ready = true;
+          worldGrid.clear();
           frame = emptyFrame();
-          message = `Під’єднано · ${device.name || 'DX‑BT24'} · прошивка 3.1`;
+          message = `Під’єднано · ${device.name || 'DX‑BT24'} · прошивка 3.2`;
         } catch (error) {
           if (epoch === controlEpoch) closeLink(!selected && error.name === 'NotFoundError' ? 'Вибір модуля скасовано.' : error.message);
         } finally {
@@ -1131,7 +1203,7 @@
         if (ending || !ready) return;
         const epoch = ++controlEpoch;
         maintaining = false;
-        held = '';
+        releaseAllKeys();
         ending = true;
         display();
         try {
@@ -1153,7 +1225,7 @@
         holdBusy = true;
         const epoch = controlEpoch;
         const linked = device;
-        queued(() => runMode === 'manual' ? `H${keyBytes[keys[held]] || 'N'}` : 'H', epoch).catch(error => {
+        queued(() => `H${keyBytes[keys[held]] || 'N'}`, epoch).catch(error => {
           if (epoch === controlEpoch) closeLink(error.message);
         }).finally(() => {
           if (linked !== device) return;
@@ -1183,18 +1255,19 @@
       }
     
       function newKey(event) {
-        if (!Object.hasOwn(keys, event.key) || runMode !== 'manual' || !inLiveMode() || !maintaining) return;
+        if (!Object.hasOwn(keys, event.key) || runMode === null || !inLiveMode() || !maintaining) return;
         if (event.target.matches?.('input, select, textarea, [contenteditable]')) return;
         event.preventDefault();
         if (event.repeat) return;
+        pressedKeys.add(event.key);
         held = event.key;
         pulse(true);
       }
     
       function releaseKey(event) {
-        if (event.key !== held) return;
+        if (!pressedKeys.delete(event.key)) return;
         event.preventDefault();
-        held = '';
+        held = [...pressedKeys].at(-1) ?? '';
         pulse(true);
       }
     
@@ -1230,7 +1303,7 @@
       window.addEventListener('keyup', releaseKey);
       window.addEventListener('blur', () => {
         if (!held) return;
-        held = '';
+        releaseAllKeys();
         pulse(true);
       });
       document.addEventListener('visibilitychange', () => {
