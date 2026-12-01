@@ -160,7 +160,7 @@
 
     <section class="panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3</span></h2>
+        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.1</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -605,6 +605,7 @@
         : `Останній вимір · серво ${90 - latest.angle}° · ECHO ${latest.echoUs === null ? 'відсутнє' : `${latest.echoUs} мкс`}`;
       get('drive-status').textContent = frame.phase === 'Керування перервано' && frame.drive
         ? 'Очікується зупинка після втрати зв’язку'
+        : frame.phase.startsWith('Гальмування ·') ? 'Заїзд триває · підготовка до об’їзду'
         : frame.drive?.kind && frame.drive.kind !== 'stop' ? 'Подано команду на рух' : 'Привід зупинено';
       get('commands').innerHTML = frame.commands.length ? frame.commands.map(command => {
         const readings = command.scan.map(sample => `<span><b>${90 - sample.angle}°</b> · ${markupText(distanceLabel(sample.distance))}</span>`).join('');
@@ -771,10 +772,11 @@
       const stopReasons = {
         1: 'Зупинка оператором', 2: 'Зупинка: втрачено зв’язок із комп’ютером',
         3: 'Зупинка: проїзд і поворот заблоковані',
-        4: 'Зупинка: перешкода попереду ближче 18 см', 5: 'Завершено автоматичний заїзд',
+        4: 'Ручний режим · зупинка перед перешкодою ближче 18 см', 5: 'Завершено автоматичний заїзд',
         6: 'Зупинка: немає відлуння під час руху вперед',
       };
       const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
+      const firmwareProtocol = 3;
       const serviceId = 0xffe0;
       const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
       const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
@@ -848,14 +850,14 @@
         }
         if (runMode === null) return;
         if (event.kind === 'guard') {
-          const label = 'Перешкода під час руху';
+          const label = 'Гальмування перед об’їздом';
           const sample = { angle: 0, echoUs: event.echoUs, distance: Math.floor(event.echoUs / 58) };
           recoveryPending = 'guard';
           frame.current = sample;
           frame.phase = 'Гальмування · готується сканування для повороту';
           updateMap(frame.grid, frame.pose, sample);
           log({ cycle: event.cycle, scan: [sample], kind: 'stop', label,
-                reason: 'Попереду менше 18 см. Arduino повторить сканування й вибере маневр.', left: 'stop', right: 'stop' });
+                reason: `Попереду ${sample.distance} см. Заїзд триває: сканування, потім поворот або відступ.`, left: 'stop', right: 'stop' });
           return;
         }
         if (event.kind === 'echo') {
@@ -964,7 +966,8 @@
       }
     
       function parseLine(line) {
-        if (line === 'R,2') return { kind: 'hello' };
+        const hello = /^R,(\d{1,3})$/.exec(line);
+        if (hello) return { kind: 'hello', version: Number(hello[1]) };
         const [type, ...fields] = line.split(',');
         if (!fields.every(field => /^-?\d{1,10}$/.test(field))) return null;
         const [time, cycle, what, value, duration] = fields.map(Number);
@@ -1020,7 +1023,8 @@
         });
         waiters.push(ticket);
         try {
-          await Promise.all([send(), result]);
+          const [, reply] = await Promise.all([send(), result]);
+          return reply;
         } finally {
           window.clearTimeout(timer);
           waiters = waiters.filter(item => item !== ticket);
@@ -1091,26 +1095,28 @@
           receiver.addEventListener('characteristicvaluechanged', onNotification);
           await receiver.startNotifications();
           if (epoch !== controlEpoch) return;
-          let confirmed = false;
+          let hello = null;
           for (const id of [writeId, notifyId]) {
             writer = chars.find(item => item.uuid === id && (item.properties.write || item.properties.writeWithoutResponse));
             if (!writer) continue;
             try {
-              await exchange(() => write('Q'), record => record.kind === 'hello');
+              hello = await exchange(() => write('Q'), record => record.kind === 'hello');
               if (epoch !== controlEpoch) return;
-              confirmed = true;
               break;
             } catch (error) {
               if (epoch !== controlEpoch) return;
               if (error.name === 'TimeoutError' || !device?.gatt.connected) throw error;
             }
           }
-          if (!confirmed) throw Error('DX‑BT24 знайдено. Перевірте, чи завантажено скетч MashynkaMap.');
+          if (!hello) throw Error('DX‑BT24 знайдено. Перевірте, чи завантажено скетч MashynkaMap.ino з комплекту 3.1.');
+          if (hello.version !== firmwareProtocol) {
+            throw Error(`Версія протоколу прошивки — ${hello.version}. Завантажте MashynkaMap.ino з комплекту 3.1.`);
+          }
           await exchange(() => write('S'), record => record.kind === 'end');
           if (epoch !== controlEpoch) return;
           ready = true;
           frame = emptyFrame();
-          message = `Під’єднано · ${device.name || 'DX‑BT24'}`;
+          message = `Під’єднано · ${device.name || 'DX‑BT24'} · прошивка 3.1`;
         } catch (error) {
           if (epoch === controlEpoch) closeLink(!selected && error.name === 'NotFoundError' ? 'Вибір модуля скасовано.' : error.message);
         } finally {

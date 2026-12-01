@@ -153,7 +153,7 @@ void readCommands() {
   // Обмеження не дає потоку UART затримати перевірку зупинки.
   for (uint8_t count = 0; count < 16 && Serial.available(); ++count) {
     switch (Serial.read()) {
-      case 'Q': Serial.println(F("R,2")); break;
+      case 'Q': Serial.println(F("R,3")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'B': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(false); break;
       case 'J': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(true); break;
@@ -207,20 +207,24 @@ void chooseMotion() {
   phase = CENTER;
 }
 
-void checkForwardGuard(uint32_t now) {
+void checkAutoForwardGuard(uint32_t now) {
   lastGuard = now;
   const uint16_t echo = readEcho();
-  if (echo && echo < guardDistanceCm * 58) {
-    if (phase == DRIVE) {
-      finishDrive();
-      avoidPending = true;
-      printEvent('G', millis());
-      Serial.print(','); Serial.print(cycle);
-      Serial.print(','); Serial.println(echo);
-    } else stopRun(GUARD_NEAR);
-  }
+  if (!echo || echo >= guardDistanceCm * 58) return;
+
+  finishDrive();  // SETTLE → SCAN → поворот або відступ. Поточний заїзд триває.
+  avoidPending = true;
+  printEvent('G', millis());
+  Serial.print(','); Serial.print(cycle);
+  Serial.print(','); Serial.println(echo);
+}
+
+void checkManualForwardGuard(uint32_t now) {
+  lastGuard = now;
+  const uint16_t echo = readEcho();
+  if (echo && echo < guardDistanceCm * 58) stopRun(GUARD_NEAR);
   else if (echo) failedGuard = 0;
-  else if (phase == MANUAL && ++failedGuard >= 2) stopRun(GUARD_NO_ECHO);
+  else if (++failedGuard >= 2) stopRun(GUARD_NO_ECHO);
 }
 
 void setup() {
@@ -269,7 +273,7 @@ void loop() {
         if (motion == 1) retreatCount = 0;
         finishDrive();
       }
-      else if (motion == 1 && now - lastGuard >= 80 && motionMs - (now - driveSince) > 12) checkForwardGuard(now);
+      else if (motion == 1 && now - lastGuard >= 80 && motionMs - (now - driveSince) > 12) checkAutoForwardGuard(now);
       break;
     case SETTLE:
       if (now - phaseSince >= 120) {
@@ -279,7 +283,7 @@ void loop() {
       break;
     case MANUAL:
       if (motion != 0 && now - lastManual >= manualLimitMs) finishDrive();
-      else if (motion == 1 && now - lastGuard >= 80) checkForwardGuard(now);
+      else if (motion == 1 && now - lastGuard >= 80) checkManualForwardGuard(now);
       else if (motion == 0 && now - lastGuard >= 320 && now - phaseSince >= servoSettleMs) {
         lastGuard = now;
         reportEcho(0, readEcho());
