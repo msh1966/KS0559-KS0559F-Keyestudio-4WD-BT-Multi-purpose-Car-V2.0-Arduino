@@ -216,21 +216,24 @@
         </table>
       </div>
     </section>
-    <p class="note" id="demo-note">Кут серво 90° відповідає напряму прямо. ШІМ показує команду драйверу двигунів. Положення машинки в симуляції оцінюється за тривалістю руху за калібрувальною моделлю.</p>
-    <p class="note" id="live-note" hidden>Карту будують із вимірів Arduino. Положення оцінюється за тривалістю команд. Початок карти відповідає позначці 38 × 90 см, напрям уперед — праворуч.</p>
+    <p class="note" id="demo-note">Клітинка карти — 4 × 4 см. Кут серво 90° відповідає напряму прямо. ШІМ показує команду драйверу двигунів. Положення машинки в симуляції оцінюється за тривалістю руху за калібрувальною моделлю.</p>
+    <p class="note" id="live-note" hidden>Клітинка карти — 4 × 4 см. Положення оцінюється за тривалістю команд. Початок карти відповідає позначці 38 × 90 см, напрям уперед — праворуч.</p>
   </main>
 
   <script>
     const widthCm = 260;
     const heightCm = 180;
-    const cellCm = 10;
+    const cellCm = 4;
     const columns = widthCm / cellCm;
     const rows = heightCm / cellCm;
     const sensorOffset = 7;
     const maxRange = 180;
     const robotRadius = 10;
     const forwardThreshold = 30;
+    const diagonalThreshold = 19;
+    const guardDistance = 18;
     const travelStep = 14;
+    const travelWithoutEcho = 7;
     const cmPerSecond = 20;
     const degreesPerSecond = 90;
     const angles = [-70, -35, 0, 35, 70];
@@ -315,21 +318,31 @@
     const distanceLabel = (distance) => distance === undefined ? '—' : distance === null ? 'Без відлуння' : `${distance} см`;
     const motorNames = { forward: 'Уперед', back: 'Назад', stop: 'Стоп' };
 
-    function chooseMovement(scan) {
+    function turnScore(diagonal, side) {
+      if ((side !== null && side < guardDistance) || (side === null && diagonal !== null && diagonal < 10)) return -1;
+      return 55 * (diagonal ?? forwardThreshold) + 45 * (side ?? forwardThreshold);
+    }
+
+    function chooseMovement(scan, mustTurn = false) {
       const [left, leftNear, front, rightNear, right] = scan.map(sample => sample.distance);
-      if (front !== null && front >= forwardThreshold && (leftNear ?? 20) >= 19 && (rightNear ?? 20) >= 19) {
-        return { kind: 'advance', label: 'Рух уперед', reason: `${front} см прямо. Проїхати ${travelStep} см і знову виміряти відстані.`, left: 'forward', right: 'forward', duration: travelStep / cmPerSecond };
+      if (!mustTurn && (front === null || front >= forwardThreshold)
+          && (leftNear ?? diagonalThreshold) >= diagonalThreshold && (rightNear ?? diagonalThreshold) >= diagonalThreshold) {
+        const distance = front === null ? travelWithoutEcho : travelStep;
+        const why = front === null ? 'Прямого відлуння немає.' : `${front} см прямо.`;
+        return { kind: 'advance', label: 'Рух уперед', reason: `${why} Проїхати приблизно ${distance} см і знову виміряти відстані.`, left: 'forward', right: 'forward', duration: distance / cmPerSecond };
       }
-      const leftScore = (leftNear ?? 0) * 0.55 + (left ?? 0) * 0.45;
-      const rightScore = (rightNear ?? 0) * 0.55 + (right ?? 0) * 0.45;
+      const leftScore = turnScore(leftNear, left);
+      const rightScore = turnScore(rightNear, right);
       const turnLeft = leftScore > rightScore;
       const side = turnLeft ? left : right;
       const diagonal = turnLeft ? leftNear : rightNear;
-      if (Math.max(leftScore, rightScore) < 21) {
-        return { kind: 'stop', label: 'Зупинка', reason: 'Сканування не підтвердило достатнього просвіту для руху.', left: 'stop', right: 'stop', duration: 0 };
+      if (leftScore < 0 && rightScore < 0) {
+        return { kind: 'stop', label: 'Зупинка', reason: 'Близькі відбиття є з обох боків. Поворот заблоковано.', left: 'stop', right: 'stop', duration: 0 };
       }
       const degrees = (turnLeft ? -1 : 1) * ((diagonal ?? 0) >= forwardThreshold ? 35 : 70);
-      const why = front === null ? 'Прямо немає надійного відлуння.' : front < forwardThreshold ? `Прямо ${front} см, поріг ${forwardThreshold} см.` : 'Один із діагональних вимірів показав близьку перешкоду.';
+      const why = mustTurn ? 'Під час руху виявлено перешкоду ближче 18 см.'
+        : front !== null && front < forwardThreshold ? `Прямо ${front} см, поріг ${forwardThreshold} см.`
+        : 'Один із діагональних вимірів показав близьку перешкоду.';
       return {
         kind: 'turn', degrees,
         label: `Поворот ${turnLeft ? 'ліворуч' : 'праворуч'} на ${Math.abs(degrees)}°`,
@@ -601,7 +614,7 @@
       const keys = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
       const stopReasons = {
         1: 'Зупинка оператором', 2: 'Зупинка: втрачено зв’язок із комп’ютером',
-        3: 'Зупинка: сканування не підтвердило достатнього просвіту',
+        3: 'Зупинка: проїзд і поворот заблоковані',
         4: 'Зупинка: перешкода попереду ближче 18 см', 5: 'Завершено автоматичний заїзд',
         6: 'Зупинка: немає відлуння під час руху вперед',
       };
@@ -633,6 +646,7 @@
       let discardLine = false;
       let waiters = [];
       let scanCycle = null;
+      let recoveryPending = false;
       let runMode = null;
       let frame = emptyFrame();
       let demo;
@@ -653,6 +667,7 @@
         if (event.kind === 'begin') {
           frame = emptyFrame();
           scanCycle = null;
+          recoveryPending = false;
           runMode = event.mode === 1 ? 'manual' : 'auto';
           frame.phase = runMode === 'auto' ? 'Авто · сканування на місці' : 'Ручний · очікування клавіші';
           return;
@@ -673,6 +688,17 @@
           return;
         }
         if (runMode === null) return;
+        if (event.kind === 'guard') {
+          const label = 'Перешкода під час руху';
+          const sample = { angle: 0, echoUs: event.echoUs, distance: Math.floor(event.echoUs / 58) };
+          recoveryPending = true;
+          frame.current = sample;
+          frame.phase = 'Гальмування · готується сканування для повороту';
+          updateMap(frame.grid, frame.pose, sample);
+          log({ cycle: event.cycle, scan: [sample], kind: 'stop', label,
+                reason: 'Попереду менше 18 см. Arduino повторить сканування й вибере поворот.', left: 'stop', right: 'stop' });
+          return;
+        }
         if (event.kind === 'echo') {
           if (event.cycle !== scanCycle) {
             scanCycle = event.cycle;
@@ -691,7 +717,8 @@
           const turning = Math.abs(code) > 1;
           const label = code === 1 ? 'Рух уперед' : code === -1 ? 'Рух назад' : `Поворот ${code < 0 ? 'ліворуч' : 'праворуч'}`;
           const input = frame.scan.map(sample => `${90 - sample.angle}° · ${distanceLabel(sample.distance)}`).join(', ');
-          const evaluated = runMode === 'auto' && frame.scan.length === angles.length ? chooseMovement(frame.scan) : null;
+          const evaluated = runMode === 'auto' && frame.scan.length === angles.length ? chooseMovement(frame.scan, recoveryPending) : null;
+          recoveryPending = false;
           const explained = evaluated && (code === 1 ? evaluated.kind === 'advance' : code === evaluated.degrees);
           const reason = runMode === 'manual' ? 'Команда зі стрілки клавіатури.'
             : explained ? evaluated.reason : `Arduino видала команду. Отримані виміри: ${input || '—'}.`;
@@ -775,7 +802,10 @@
         if (time < 0 || time > 0xffffffff) return null;
         if (type === 'B' && fields.length === 2 && (cycle === 0 || cycle === 1)) return { kind: 'begin', mode: cycle };
         if (type === 'X' && fields.length === 2 && Object.hasOwn(stopReasons, cycle)) return { kind: 'end', reason: cycle };
-        if (cycle < 0 || cycle > 27) return null;
+        if (cycle < 0 || cycle > 0xffffffff) return null;
+        if (type === 'G' && fields.length === 3 && what >= 116 && what < guardDistance * 58) {
+          return { kind: 'guard', cycle, echoUs: what };
+        }
         if (type === 'E' && fields.length === 4 && angles.includes(what) && value >= 0 && value <= 10440) {
           return { kind: 'echo', cycle, angle: what, echoUs: value };
         }

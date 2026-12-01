@@ -9,12 +9,15 @@ const uint8_t servoPin = A3, trigPin = 12, echoPin = 13;
 // Початкові значення. Після вимірювань уточніть їх разом із калібруванням у вебвікні.
 const uint8_t effort = 125;
 const uint16_t forwardMs = 700;  // Номінально 14 см за 20 см/с.
+const uint16_t forwardWithoutEchoMs = 350;
 const uint16_t left35Ms = 389, left70Ms = 778;
 const uint16_t right35Ms = 389, right70Ms = 778;
 const uint16_t servoSettleMs = 300;
 const uint16_t heartbeatLimitMs = 1100;
 const uint16_t manualLimitMs = 420;
-const uint8_t maxCycles = 27;
+const uint8_t guardDistanceCm = 18;
+const uint8_t forwardDistanceCm = 30;
+const uint8_t diagonalDistanceCm = 19;
 const int8_t scanAngles[] = {-70, -35, 0, 35, 70};
 const uint8_t scanCount = sizeof(scanAngles) / sizeof(scanAngles[0]);
 
@@ -25,11 +28,13 @@ Servo scanner;
 Phase phase = IDLE;
 uint32_t phaseSince = 0, driveSince = 0, lastGuard = 0, lastHeartbeat = 0;
 uint32_t lastManual = 0;
-uint8_t cycle = 0, scanIndex = 0, failedGuard = 0;
+uint32_t cycle = 0;
+uint8_t scanIndex = 0, failedGuard = 0;
 int16_t ranges[scanCount];
 int8_t motion = 0;  // 1 і -1 — рух, інші від’ємні й додатні коди — повороти.
 uint16_t motionMs = 0;
 bool heartbeatSeen = false;
+bool avoidPending = false;
 
 void printEvent(char type, uint32_t now) {
   Serial.print(type);
@@ -99,6 +104,7 @@ void stopRun(StopReason reason) {
 
 void startRun(bool manual) {
   cycle = manual ? 0 : 1;
+  avoidPending = false;
   printEvent('B', millis());
   Serial.print(','); Serial.println(manual ? 1 : 0);
   if (manual) {
@@ -158,21 +164,32 @@ void readCommands() {
   }
 }
 
+int16_t turnScore(int16_t diagonal, int16_t side) {
+  // Близьке відлуння збоку блокує поворот у цей бік.
+  if ((side >= 0 && side < guardDistanceCm) || (side < 0 && diagonal >= 0 && diagonal < 10)) return -1;
+  return 55 * (diagonal < 0 ? forwardDistanceCm : diagonal)
+       + 45 * (side < 0 ? forwardDistanceCm : side);
+}
+
 void chooseMotion() {
   const int16_t front = ranges[2], leftNear = ranges[1], rightNear = ranges[3];
-  if (front >= 30 && (leftNear < 0 || leftNear >= 19) && (rightNear < 0 || rightNear >= 19)) {
+  const bool mustTurn = avoidPending;
+  avoidPending = false;
+  if (!mustTurn && (front < 0 || front >= forwardDistanceCm)
+      && (leftNear < 0 || leftNear >= diagonalDistanceCm)
+      && (rightNear < 0 || rightNear >= diagonalDistanceCm)) {
     motion = 1;
-    motionMs = forwardMs;
+    motionMs = front < 0 ? forwardWithoutEchoMs : forwardMs;
   } else {
     // Більша вага діагонального виміру, як у вебсимуляції.
-    const int16_t leftScore = 55 * max(leftNear, 0) + 45 * max(ranges[0], 0);
-    const int16_t rightScore = 55 * max(rightNear, 0) + 45 * max(ranges[4], 0);
-    if (max(leftScore, rightScore) < 2100) {
+    const int16_t leftScore = turnScore(leftNear, ranges[0]);
+    const int16_t rightScore = turnScore(rightNear, ranges[4]);
+    if (leftScore < 0 && rightScore < 0) {
       stopRun(NO_CLEARANCE);
       return;
     }
     const bool left = leftScore > rightScore;
-    const bool shortTurn = (left ? leftNear : rightNear) >= 30;
+    const bool shortTurn = (left ? leftNear : rightNear) >= forwardDistanceCm;
     motion = (left ? -1 : 1) * (shortTurn ? 35 : 70);
     motionMs = left ? (shortTurn ? left35Ms : left70Ms) : (shortTurn ? right35Ms : right70Ms);
   }
@@ -184,9 +201,17 @@ void chooseMotion() {
 void checkForwardGuard(uint32_t now) {
   lastGuard = now;
   const uint16_t echo = readEcho();
-  if (echo && echo < 18 * 58) stopRun(GUARD_NEAR);
+  if (echo && echo < guardDistanceCm * 58) {
+    if (phase == DRIVE) {
+      finishDrive();
+      avoidPending = true;
+      printEvent('G', millis());
+      Serial.print(','); Serial.print(cycle);
+      Serial.print(','); Serial.println(echo);
+    } else stopRun(GUARD_NEAR);
+  }
   else if (echo) failedGuard = 0;
-  else if (++failedGuard >= 2) stopRun(GUARD_NO_ECHO);
+  else if (phase == MANUAL && ++failedGuard >= 2) stopRun(GUARD_NO_ECHO);
 }
 
 void setup() {
@@ -235,8 +260,8 @@ void loop() {
       break;
     case SETTLE:
       if (now - phaseSince >= 120) {
-        if (cycle == maxCycles) stopRun(LIMIT);
-        else { ++cycle; beginScan(); }
+        ++cycle;
+        beginScan();
       }
       break;
     case MANUAL:
