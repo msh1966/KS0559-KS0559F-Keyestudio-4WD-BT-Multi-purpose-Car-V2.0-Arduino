@@ -234,6 +234,8 @@
     const guardDistance = 18;
     const travelStep = 14;
     const travelWithoutEcho = 7;
+    const retreatStep = 20;
+    const maxRetreats = 3;
     const cmPerSecond = 20;
     const degreesPerSecond = 90;
     const angles = [-70, -35, 0, 35, 70];
@@ -323,9 +325,9 @@
       return 55 * (diagonal ?? forwardThreshold) + 45 * (side ?? forwardThreshold);
     }
 
-    function chooseMovement(scan, mustTurn = false) {
+    function chooseMovement(scan, recovery = null, retreatCount = 0) {
       const [left, leftNear, front, rightNear, right] = scan.map(sample => sample.distance);
-      if (!mustTurn && (front === null || front >= forwardThreshold)
+      if (!recovery && (front === null || front >= forwardThreshold)
           && (leftNear ?? diagonalThreshold) >= diagonalThreshold && (rightNear ?? diagonalThreshold) >= diagonalThreshold) {
         const distance = front === null ? travelWithoutEcho : travelStep;
         const why = front === null ? 'Прямого відлуння немає.' : `${front} см прямо.`;
@@ -337,10 +339,14 @@
       const side = turnLeft ? left : right;
       const diagonal = turnLeft ? leftNear : rightNear;
       if (leftScore < 0 && rightScore < 0) {
-        return { kind: 'stop', label: 'Зупинка', reason: 'Близькі відбиття є з обох боків. Поворот заблоковано.', left: 'stop', right: 'stop', duration: 0 };
+        if (retreatCount >= maxRetreats) {
+          return { kind: 'stop', label: 'Зупинка', reason: 'Після трьох відступів обидва боки заблоковані.', left: 'stop', right: 'stop', duration: 0 };
+        }
+        return { kind: 'reverse', label: 'Рух назад', reason: `Обидва боки заблоковані. Відступ ${retreatCount + 1} з ${maxRetreats} приблизно на ${retreatStep} см.`, left: 'back', right: 'back', duration: retreatStep / cmPerSecond };
       }
       const degrees = (turnLeft ? -1 : 1) * ((diagonal ?? 0) >= forwardThreshold ? 35 : 70);
-      const why = mustTurn ? 'Під час руху виявлено перешкоду ближче 18 см.'
+      const why = recovery === 'retreat' ? 'Після відступу з’явився просвіт для повороту.'
+        : recovery === 'guard' ? 'Під час руху виявлено перешкоду ближче 18 см.'
         : front !== null && front < forwardThreshold ? `Прямо ${front} см, поріг ${forwardThreshold} см.`
         : 'Один із діагональних вимірів показав близьку перешкоду.';
       return {
@@ -368,6 +374,8 @@
       const trace = [pose];
       const commands = [];
       const frames = [];
+      let recovery = null;
+      let retreatCount = 0;
       const save = (phase, scan = [], current = null, drive = null) => frames.push({
         phase, scan: [...scan], current, drive, pose, grid: grid.slice(), trace: [...trace], commands: commands.slice(-4).reverse(),
       });
@@ -380,7 +388,10 @@
           updateMap(grid, pose, sample);
           save(`Цикл ${cycle} · вимір ${scan.length} із 5`, scan, sample);
         }
-        const action = chooseMovement(scan);
+        const action = chooseMovement(scan, recovery, retreatCount);
+        recovery = action.kind === 'reverse' ? 'retreat' : null;
+        if (action.kind === 'reverse') retreatCount += 1;
+        if (action.kind === 'advance') retreatCount = 0;
         commands.push({ cycle, scan, ...action });
         save(`Цикл ${cycle} · ${action.label.toLowerCase()}`, scan, null, action);
         if (action.kind === 'stop') {
@@ -392,7 +403,8 @@
         if (action.kind === 'turn') {
           pose = { ...pose, heading: (pose.heading + Math.sign(action.degrees) * action.duration * degreesPerSecond) % 360 };
         } else {
-          const next = { ...project(pose, pose.heading, action.duration * cmPerSecond), heading: pose.heading };
+          const distance = action.duration * cmPerSecond * (action.kind === 'reverse' ? -1 : 1);
+          const next = { ...project(pose, pose.heading, distance), heading: pose.heading };
           // Геометрія полігону перевіряє контакт лише в симуляторі, після видачі команди.
           if (!fitsInArena(next, arena.obstacles)) {
             commands.push({ cycle, scan, label: 'Симуляція зупинена', reason: 'Модель полігону зафіксувала контакт із перешкодою.', left: 'stop', right: 'stop' });
@@ -646,7 +658,8 @@
       let discardLine = false;
       let waiters = [];
       let scanCycle = null;
-      let recoveryPending = false;
+      let recoveryPending = null;
+      let retreatCount = 0;
       let runMode = null;
       let frame = emptyFrame();
       let demo;
@@ -667,7 +680,8 @@
         if (event.kind === 'begin') {
           frame = emptyFrame();
           scanCycle = null;
-          recoveryPending = false;
+          recoveryPending = null;
+          retreatCount = 0;
           runMode = event.mode === 1 ? 'manual' : 'auto';
           frame.phase = runMode === 'auto' ? 'Авто · сканування на місці' : 'Ручний · очікування клавіші';
           return;
@@ -681,8 +695,9 @@
           if (runMode !== null) {
             const label = stopReasons[event.reason];
             frame.phase = label;
-            log({ cycle: scanCycle, scan: [...frame.scan], kind: 'stop', label,
-                  reason: 'На обидва борти подано команду зупинки.', left: 'stop', right: 'stop' });
+            const reason = event.reason === 3 && retreatCount >= maxRetreats
+              ? 'Після трьох відступів обидва боки заблоковані.' : 'На обидва борти подано команду зупинки.';
+            log({ cycle: scanCycle, scan: [...frame.scan], kind: 'stop', label, reason, left: 'stop', right: 'stop' });
           }
           runMode = null;
           return;
@@ -691,12 +706,12 @@
         if (event.kind === 'guard') {
           const label = 'Перешкода під час руху';
           const sample = { angle: 0, echoUs: event.echoUs, distance: Math.floor(event.echoUs / 58) };
-          recoveryPending = true;
+          recoveryPending = 'guard';
           frame.current = sample;
           frame.phase = 'Гальмування · готується сканування для повороту';
           updateMap(frame.grid, frame.pose, sample);
           log({ cycle: event.cycle, scan: [sample], kind: 'stop', label,
-                reason: 'Попереду менше 18 см. Arduino повторить сканування й вибере поворот.', left: 'stop', right: 'stop' });
+                reason: 'Попереду менше 18 см. Arduino повторить сканування й вибере маневр.', left: 'stop', right: 'stop' });
           return;
         }
         if (event.kind === 'echo') {
@@ -715,15 +730,17 @@
         if (event.kind === 'drive') {
           const code = event.motion;
           const turning = Math.abs(code) > 1;
+          const kind = turning ? 'turn' : code === -1 ? 'reverse' : 'advance';
           const label = code === 1 ? 'Рух уперед' : code === -1 ? 'Рух назад' : `Поворот ${code < 0 ? 'ліворуч' : 'праворуч'}`;
           const input = frame.scan.map(sample => `${90 - sample.angle}° · ${distanceLabel(sample.distance)}`).join(', ');
-          const evaluated = runMode === 'auto' && frame.scan.length === angles.length ? chooseMovement(frame.scan, recoveryPending) : null;
-          recoveryPending = false;
-          const explained = evaluated && (code === 1 ? evaluated.kind === 'advance' : code === evaluated.degrees);
+          const evaluated = runMode === 'auto' && frame.scan.length === angles.length ? chooseMovement(frame.scan, recoveryPending, retreatCount) : null;
+          recoveryPending = null;
+          if (runMode === 'auto' && code === -1) retreatCount += 1;
+          const explained = evaluated?.kind === kind && (!turning || code === evaluated.degrees);
           const reason = runMode === 'manual' ? 'Команда зі стрілки клавіатури.'
             : explained ? evaluated.reason : `Arduino видала команду. Отримані виміри: ${input || '—'}.`;
           const drive = {
-            cycle: event.cycle, scan: [...frame.scan], kind: turning ? 'turn' : 'advance',
+            cycle: event.cycle, scan: [...frame.scan], kind,
             label: runMode === 'auto' && turning ? `${label} на ${Math.abs(code)}°` : label,
             reason, duration: event.duration / 1000, effort: event.effort, motion: code,
             left: code < 0 ? 'back' : 'forward', right: code === -1 || code > 1 ? 'back' : 'forward',
@@ -745,7 +762,13 @@
             const turnRate = kind < 0 ? calibration[1] : calibration[2];
             frame.pose = { ...frame.pose, heading: (frame.pose.heading + Math.sign(kind) * turnRate * seconds) % 360 };
           }
-          if (frame.drive && frame.drive.motion === kind) frame.drive.duration = seconds;
+          if (frame.drive?.motion === kind) {
+            if (runMode === 'auto' && seconds >= frame.drive.duration) {
+              if (kind === -1) recoveryPending = 'retreat';
+              if (kind === 1) retreatCount = 0;
+            }
+            frame.drive.duration = seconds;
+          }
           frame.drive = null;
           frame.phase = frame.pose.x < 0 || frame.pose.x > widthCm || frame.pose.y < 0 || frame.pose.y > heightCm
             ? 'Оцінка положення за межами карти' : 'Привід зупинено · положення оновлено';

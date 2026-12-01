@@ -10,6 +10,8 @@ const uint8_t servoPin = A3, trigPin = 12, echoPin = 13;
 const uint8_t effort = 125;
 const uint16_t forwardMs = 700;  // Номінально 14 см за 20 см/с.
 const uint16_t forwardWithoutEchoMs = 350;
+const uint16_t retreatMs = 1000;  // Номінально 20 см за 20 см/с заднім ходом.
+const uint8_t maxRetreats = 3;
 const uint16_t left35Ms = 389, left70Ms = 778;
 const uint16_t right35Ms = 389, right70Ms = 778;
 const uint16_t servoSettleMs = 300;
@@ -29,7 +31,7 @@ Phase phase = IDLE;
 uint32_t phaseSince = 0, driveSince = 0, lastGuard = 0, lastHeartbeat = 0;
 uint32_t lastManual = 0;
 uint32_t cycle = 0;
-uint8_t scanIndex = 0, failedGuard = 0;
+uint8_t scanIndex = 0, failedGuard = 0, retreatCount = 0;
 int16_t ranges[scanCount];
 int8_t motion = 0;  // 1 і -1 — рух, інші від’ємні й додатні коди — повороти.
 uint16_t motionMs = 0;
@@ -105,6 +107,7 @@ void stopRun(StopReason reason) {
 void startRun(bool manual) {
   cycle = manual ? 0 : 1;
   avoidPending = false;
+  retreatCount = 0;
   printEvent('B', millis());
   Serial.print(','); Serial.println(manual ? 1 : 0);
   if (manual) {
@@ -185,13 +188,19 @@ void chooseMotion() {
     const int16_t leftScore = turnScore(leftNear, ranges[0]);
     const int16_t rightScore = turnScore(rightNear, ranges[4]);
     if (leftScore < 0 && rightScore < 0) {
-      stopRun(NO_CLEARANCE);
-      return;
+      if (retreatCount >= maxRetreats) {
+        stopRun(NO_CLEARANCE);
+        return;
+      }
+      ++retreatCount;
+      motion = -1;
+      motionMs = retreatMs;
+    } else {
+      const bool left = leftScore > rightScore;
+      const bool shortTurn = (left ? leftNear : rightNear) >= forwardDistanceCm;
+      motion = (left ? -1 : 1) * (shortTurn ? 35 : 70);
+      motionMs = left ? (shortTurn ? left35Ms : left70Ms) : (shortTurn ? right35Ms : right70Ms);
     }
-    const bool left = leftScore > rightScore;
-    const bool shortTurn = (left ? leftNear : rightNear) >= forwardDistanceCm;
-    motion = (left ? -1 : 1) * (shortTurn ? 35 : 70);
-    motionMs = left ? (shortTurn ? left35Ms : left70Ms) : (shortTurn ? right35Ms : right70Ms);
   }
   pointSensor(0);
   phaseSince = millis();
@@ -255,7 +264,11 @@ void loop() {
       }
       break;
     case DRIVE:
-      if (now - driveSince >= motionMs) finishDrive();
+      if (now - driveSince >= motionMs) {
+        if (motion == -1) avoidPending = true;
+        if (motion == 1) retreatCount = 0;
+        finishDrive();
+      }
       else if (motion == 1 && now - lastGuard >= 80 && motionMs - (now - driveSince) > 12) checkForwardGuard(now);
       break;
     case SETTLE:
