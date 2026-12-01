@@ -160,7 +160,7 @@
 
     <section class="panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.2</span></h2>
+        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.3</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -182,6 +182,7 @@
           <p id="phase" aria-live="polite">Готова до заїзду</p>
           <dl class="rays" id="rays" aria-label="Кут серво й відстань"></dl>
           <small id="coverage">Обстежено 0% клітинок</small>
+          <small id="heading" hidden></small>
         </aside>
       </div>
       <div class="legend" aria-label="Умовні позначення карти">
@@ -210,11 +211,13 @@
         <details class="calibration">
           <summary>Калібрування карти</summary>
           <div class="calibration-fields">
-            <label>Уперед, см/с <input id="cal-forward" type="number" value="20" min="0.1" step="any" required></label>
+            <label>Уперед вручну, см/с <input id="cal-forward" type="number" value="20" min="0.1" step="any" required></label>
+            <label>Уперед в авто, см/с <input id="cal-auto-forward" type="number" value="10" min="0.1" step="any" required></label>
             <label>Назад, см/с <input id="cal-reverse" type="number" value="20" min="0.1" step="any" required></label>
             <label>Ліворуч, °/с <input id="cal-left" type="number" value="90" min="0.1" step="any" required></label>
             <label>Праворуч, °/с <input id="cal-right" type="number" value="90" min="0.1" step="any" required></label>
           </div>
+          <p>Для калібрування поверніть машинку в кожен бік, виміряйте кут на підлозі й поділіть його на час повороту з журналу.</p>
         </details>
       </div>
     </section>
@@ -230,12 +233,12 @@
       <div class="table-wrap" role="region" aria-label="Останні рішення Arduino і команди колесам" tabindex="0">
         <table>
           <thead><tr><th scope="col" class="step-index">Цикл</th><th scope="col" class="measurements">Вхід · кут і відстань</th><th scope="col" class="decision">Рішення Arduino</th><th scope="col" class="motor">Лівий борт</th><th scope="col" class="motor">Правий борт</th></tr></thead>
-          <tbody id="commands"><tr><td colspan="5">Рішення з’явиться після вимірювання в п’яти напрямках.</td></tr></tbody>
+          <tbody id="commands"><tr><td colspan="5">Очікування команди на рух.</td></tr></tbody>
         </table>
       </div>
     </section>
     <p class="note" id="demo-note">Клітинка карти — 4 × 4 см. Кут серво 90° відповідає напряму прямо. ШІМ показує команду драйверу двигунів. Положення машинки в симуляції оцінюється за тривалістю руху за калібрувальною моделлю.</p>
-    <p class="note" id="live-note" hidden>Клітинка карти — 4 × 4 см. Вікно карти рухається за машинкою. Положення оцінюється за тривалістю команд.</p>
+    <p class="note" id="live-note" hidden>Клітинка карти — 4 × 4 см. Вікно карти рухається за машинкою. Положення й курс оцінюються за часом роботи двигунів. Проковзування коліс впливає на точність.</p>
   </main>
 
   <script>
@@ -256,7 +259,7 @@
     const maxRetreats = 3;
     const cmPerSecond = 20;
     const degreesPerSecond = 90;
-    const angles = [-70, -35, 0, 35, 70];
+    const angles = [-90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90];
     const arenas = {
       boxes: {
         start: { x: 38, y: 107, heading: 0 },
@@ -371,8 +374,21 @@
       return 55 * (diagonal ?? forwardThreshold) + 45 * (side ?? forwardThreshold);
     }
 
+    function sectorDistance(scan, firstAngle, lastAngle) {
+      let nearest = null;
+      for (const { angle, distance } of scan) {
+        if (angle >= firstAngle && angle <= lastAngle && distance !== null
+            && (nearest === null || distance < nearest)) nearest = distance;
+      }
+      return nearest;
+    }
+
     function chooseMovement(scan, recovery = null, retreatCount = 0) {
-      const [left, leftNear, front, rightNear, right] = scan.map(sample => sample.distance);
+      const left = sectorDistance(scan, -90, -60);
+      const leftNear = sectorDistance(scan, -45, -30);
+      const front = sectorDistance(scan, -15, 15);
+      const rightNear = sectorDistance(scan, 30, 45);
+      const right = sectorDistance(scan, 60, 90);
       if (!recovery && (front === null || front >= forwardThreshold)
           && (leftNear ?? diagonalThreshold) >= diagonalThreshold && (rightNear ?? diagonalThreshold) >= diagonalThreshold) {
         const distance = front === null ? travelWithoutEcho : travelStep;
@@ -432,7 +448,7 @@
           const sample = measure(edges, pose, angle);
           scan.push(sample);
           updateMap(grid, pose, sample);
-          save(`Цикл ${cycle} · вимір ${scan.length} із 5`, scan, sample);
+          save(`Цикл ${cycle} · вимір ${scan.length} із ${angles.length}`, scan, sample);
         }
         const action = chooseMovement(scan, recovery, retreatCount);
         recovery = action.kind === 'reverse' ? 'retreat' : null;
@@ -630,6 +646,9 @@
       get('coverage').textContent = frame.mappedCells === undefined
         ? `Обстежено ${Math.round(100 * mapped / frame.grid.length)}% клітинок`
         : `Клітинок у карті: ${frame.mappedCells} · у вікні: ${mapped}`;
+      const heading = get('heading');
+      heading.hidden = frame.mappedCells === undefined;
+      heading.textContent = `Оцінка курсу від старту · ${(Math.round(frame.pose.heading) + 360) % 360}°`;
       get('map-description').textContent = `${frame.phase}. Обстежено ${mapped} клітинок. Положення відносно країв карти ${Math.round(frame.pose.x)} на ${Math.round(frame.pose.y)} сантиметрів.`;
       const latest = frame.current ?? frame.scan.at(-1);
       get('echo').textContent = latest === undefined
@@ -641,9 +660,10 @@
         : frame.drive?.kind && frame.drive.kind !== 'stop' ? 'Подано команду на рух' : 'Привід зупинено';
       get('commands').innerHTML = frame.commands.length ? frame.commands.map(command => {
         const readings = command.scan.map(sample => `<span><b>${90 - sample.angle}°</b> · ${markupText(distanceLabel(sample.distance))}</span>`).join('');
-        const timing = Number.isFinite(command.duration) && command.duration ? ` · ${command.duration.toFixed(2).replace('.', ',')} с` : '';
-        return `<tr><td>${markupText(command.cycle || 'Ручний')}</td><td><div class="range-values">${readings || '—'}</div></td><td class="decision"><strong>${markupText(command.label)}${timing}</strong><small>${markupText(command.reason)}</small></td><td class="motor">${motorMarkup(command.left, 'D2', 'D5', command.effort)}</td><td class="motor">${motorMarkup(command.right, 'D4', 'D6', command.effort)}</td></tr>`;
-      }).join('') : '<tr><td colspan="5">Рішення з’явиться після вимірювання в п’яти напрямках.</td></tr>';
+        const timing = Number.isFinite(command.duration) && command.duration ? ` · ${command.duration.toFixed(3).replace('.', ',')} с` : '';
+        const mappedTurn = command.mappedTurn === undefined ? '' : `<small>На карті · ${command.mappedTurn.toFixed(1).replace('.', ',')}°</small>`;
+        return `<tr><td>${markupText(command.cycle || 'Ручний')}</td><td><div class="range-values">${readings || '—'}</div></td><td class="decision"><strong>${markupText(command.label)}${timing}</strong>${mappedTurn}<small>${markupText(command.reason)}</small></td><td class="motor">${motorMarkup(command.left, 'D2', 'D5', command.effort)}</td><td class="motor">${motorMarkup(command.right, 'D4', 'D6', command.effort)}</td></tr>`;
+      }).join('') : '<tr><td colspan="5">Очікування команди на рух.</td></tr>';
       drawMap(frame);
       publishDisplay(frame);
     }
@@ -806,7 +826,7 @@
         3: 'Зупинка: проїзд і поворот заблоковані',
       };
       const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
-      const firmwareProtocol = 4;
+      const firmwareProtocol = 5;
       const serviceId = 0xffe0;
       const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
       const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
@@ -814,8 +834,22 @@
       const encoder = new TextEncoder();
       const motorModes = new Set([-90, -70, -35, -1, 1, 35, 70, 90]);
       const keyBytes = { up: 'F', down: 'V', left: 'L', right: 'R' };
-      const sensors = ['cal-forward', 'cal-left', 'cal-right', 'cal-reverse'].map(get);
-      let calibration = [20, 90, 90, 20];
+      const firmwareRelease = '3.3';
+      const fields = {
+        forward: get('cal-forward'), autoForward: get('cal-auto-forward'), reverse: get('cal-reverse'),
+        left: get('cal-left'), right: get('cal-right'),
+      };
+      const calibrationKey = 'mashynka-motion-calibration-v3';
+      const validCalibration = value => Number.isFinite(value) && value >= 0.1;
+      let calibration;
+      try {
+        const saved = JSON.parse(window.localStorage.getItem(calibrationKey));
+        for (const [name, input] of Object.entries(fields)) {
+          if (validCalibration(saved?.[name])) input.value = saved[name];
+        }
+      } catch {
+        // Браузер може вимкнути сховище для локального файлу.
+      }
       let device = null;
       let receiver = null;
       let writer = null;
@@ -859,13 +893,16 @@
         held = '';
       }
 
+      function turnDegrees(motion, seconds) {
+        return motion < 0 ? -calibration.left * seconds : calibration.right * seconds;
+      }
+
       function nextPose(origin, motion, seconds) {
         if (Math.abs(motion) === 1) {
-          const speed = motion > 0 ? calibration[0] : calibration[3];
+          const speed = motion < 0 ? calibration.reverse : runMode === 'auto' ? calibration.autoForward : calibration.forward;
           return { ...origin, ...project(origin, origin.heading, motion * speed * seconds) };
         }
-        const rate = motion < 0 ? calibration[1] : calibration[2];
-        return { ...origin, heading: (origin.heading + Math.sign(motion) * rate * seconds) % 360 };
+        return { ...origin, heading: (origin.heading + turnDegrees(motion, seconds)) % 360 };
       }
     
       function applyEvent(event) {
@@ -909,13 +946,13 @@
         if (event.kind === 'guard') {
           const manual = runMode === 'manual';
           const label = manual ? 'Рух уперед заблоковано' : 'Гальмування перед об’їздом';
-          const sample = { angle: 0, echoUs: event.echoUs, distance: Math.floor(event.echoUs / 58) };
+          const sample = { angle: event.angle, echoUs: event.echoUs, distance: Math.floor(event.echoUs / 58) };
           if (!manual) recoveryPending = 'guard';
           frame.current = sample;
           frame.phase = manual ? `Попереду ${sample.distance} см · уперед заблоковано` : 'Гальмування · готується сканування для повороту';
           updateMap(worldGrid, frame.pose, sample);
           const reason = manual ? `Попереду ${sample.distance} см. Доступні задній хід і повороти.`
-            : `Попереду ${sample.distance} см. Заїзд триває: сканування, потім поворот або відступ.`;
+            : `У передньому секторі ${sample.distance} см. Заїзд триває: сканування, потім поворот або відступ.`;
           log({ cycle: manual ? 0 : event.cycle, scan: [sample], kind: 'stop', label, reason, left: 'stop', right: 'stop' });
           return;
         }
@@ -929,7 +966,9 @@
           frame.scan = [...frame.scan.filter(item => item.angle !== sample.angle), sample];
           frame.current = sample;
           updateMap(worldGrid, frame.pose, sample);
-          if (runMode === 'auto') frame.phase = `Цикл ${event.cycle} · вимір ${frame.scan.length} із 5`;
+          if (runMode === 'auto') frame.phase = frame.drive?.motion === 1
+            ? 'Повільний рух · сканування на ходу'
+            : `Цикл ${event.cycle} · вимір ${frame.scan.length} із ${angles.length}`;
           else if (!frame.drive && !frame.phase.startsWith('Попереду ')) frame.phase = 'Ручний · вимір прямо';
           return;
         }
@@ -944,10 +983,11 @@
           if (runMode === 'auto' && code === -1) retreatCount += 1;
           const explained = evaluated?.kind === kind && (!turning || code === evaluated.degrees);
           const reason = runMode === 'manual' ? 'Команда зі стрілки клавіатури.'
+            : code === 1 ? 'Обрано повільний рух уперед зі скануванням на ходу.'
             : explained ? evaluated.reason : `Arduino видала команду. Отримані виміри: ${input || '—'}.`;
           const drive = {
             cycle: event.cycle, scan: [...frame.scan], kind,
-            label: runMode === 'auto' && turning ? `${label} на ${Math.abs(code)}°` : label,
+            label: runMode === 'auto' && turning ? `${label} · задано ${Math.abs(code)}°` : label,
             reason, duration: event.duration / 1000, effort: event.effort, motion: code,
             startPose: frame.pose,
             left: code < 0 ? 'back' : 'forward', right: code === -1 || code > 1 ? 'back' : 'forward',
@@ -966,19 +1006,19 @@
           return;
         }
         if (event.kind === 'moved') {
+          const drive = frame.drive;
+          if (drive?.motion !== event.motion || drive.cycle !== event.cycle) return;
           const seconds = event.duration / 1000;
           const kind = event.motion;
-          const origin = frame.drive?.motion === kind ? frame.drive.startPose : frame.pose;
-          frame.pose = nextPose(origin, kind, seconds);
+          frame.pose = nextPose(drive.startPose, kind, seconds);
           if (Math.abs(kind) === 1) frame.trace.push(frame.pose);
-          if (frame.drive?.motion === kind) {
-            if (runMode === 'auto' && seconds >= frame.drive.duration) {
-              if (kind === -1) recoveryPending = 'retreat';
-              if (kind === 1) retreatCount = 0;
-            }
-            frame.drive.duration = seconds;
-            if (runMode === 'manual' && frame.commands[0]?.motion === kind) frame.commands[0].duration = seconds;
+          if (runMode === 'auto') {
+            if (kind === -1 && seconds >= drive.duration) recoveryPending = 'retreat';
+            if (kind === 1 && seconds >= 1) retreatCount = 0;
           }
+          frame.commands[0].duration = seconds;
+          if (Math.abs(kind) > 1) frame.commands[0].mappedTurn = Math.abs(turnDegrees(kind, seconds));
+          frame.current = null;
           frame.drive = null;
           frame.phase = 'Привід зупинено · положення оновлено';
         }
@@ -994,7 +1034,7 @@
         startButton.disabled = !ready || !inLiveMode() || active || connecting;
         stopButton.disabled = !ready || !active || ending;
         modeSelect.disabled = active;
-        sensors.forEach(input => { input.disabled = active; });
+        for (const input of Object.values(fields)) input.disabled = active;
         get('key-help').hidden = false;
         get('key-mode-help').textContent = modeSelect.value === 'auto'
           ? runMode === 'manual' ? 'Ручне перехоплення. Автоматика повертається приблизно за секунду після відпускання всіх стрілок.'
@@ -1046,8 +1086,9 @@
         }
         if (type === 'X' && fields.length === 2 && Object.hasOwn(stopReasons, cycle)) return { kind: 'end', reason: cycle };
         if (cycle < 0 || cycle > 0xffffffff) return null;
-        if (type === 'G' && fields.length === 3 && what >= 116 && what < guardDistance * 58) {
-          return { kind: 'guard', cycle, echoUs: what };
+        if (type === 'G' && fields.length === 4 && angles.includes(what) && Math.abs(what) <= 45
+            && value >= 116 && value < guardDistance * 58) {
+          return { kind: 'guard', cycle, angle: what, echoUs: value };
         }
         if (type === 'E' && fields.length === 4 && angles.includes(what) && value >= 0 && value <= 10440) {
           return { kind: 'echo', cycle, angle: what, echoUs: value };
@@ -1179,16 +1220,16 @@
               if (error.name === 'TimeoutError' || !device?.gatt.connected) throw error;
             }
           }
-          if (!hello) throw Error('DX‑BT24 знайдено. Перевірте, чи завантажено скетч MashynkaMap.ino з комплекту 3.2.');
+          if (!hello) throw Error(`DX‑BT24 знайдено. Перевірте, чи завантажено скетч MashynkaMap.ino з комплекту ${firmwareRelease}.`);
           if (hello.version !== firmwareProtocol) {
-            throw Error(`Версія протоколу прошивки — ${hello.version}. Завантажте MashynkaMap.ino з комплекту 3.2.`);
+            throw Error(`Версія протоколу прошивки — ${hello.version}. Завантажте MashynkaMap.ino з комплекту ${firmwareRelease}.`);
           }
           await exchange(() => write('S'), record => record.kind === 'end');
           if (epoch !== controlEpoch) return;
           ready = true;
           worldGrid.clear();
           frame = emptyFrame();
-          message = `Під’єднано · ${device.name || 'DX‑BT24'} · прошивка 3.2`;
+          message = `Під’єднано · ${device.name || 'DX‑BT24'} · прошивка ${firmwareRelease}`;
         } catch (error) {
           if (epoch === controlEpoch) closeLink(!selected && error.name === 'NotFoundError' ? 'Вибір модуля скасовано.' : error.message);
         } finally {
@@ -1273,9 +1314,10 @@
     
       startButton.addEventListener('click', async () => {
         if (!ready || starting || ending || runMode !== null || !inLiveMode()) return;
-        const invalid = sensors.find(input => !Number.isFinite(input.valueAsNumber) || input.valueAsNumber < 0.1);
+        const invalid = Object.values(fields).find(input => !validCalibration(input.valueAsNumber));
         if (invalid) { invalid.closest('details').open = true; invalid.reportValidity(); return; }
-        calibration = sensors.map(input => input.valueAsNumber);
+        calibration = Object.fromEntries(Object.entries(fields).map(([name, input]) => [name, input.valueAsNumber]));
+        try { window.localStorage.setItem(calibrationKey, JSON.stringify(calibration)); } catch {}
         const mode = modeSelect.value;
         const epoch = ++controlEpoch;
         starting = true;
