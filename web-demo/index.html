@@ -206,7 +206,7 @@
 
     <section class="panel" id="map-panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8.3</span></h2>
+        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8.4</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -266,7 +266,7 @@
         <button id="live-start" type="button" disabled>Запустити</button>
         <button id="live-stop" type="button" disabled>Стоп</button>
         <span class="link-state" id="live-status" role="status">Bluetooth від’єднано</span>
-        <p class="key-help" id="line-help" hidden>На старті машинка обертається на місці, доки датчик не побачить стрічку. Кнопка «Стоп» перериває пошук.</p>
+        <p class="key-help" id="line-help" hidden>Рух по лінії відбувається на низькій швидкості. Якщо стрічку не видно, машинка перевіряє обидва боки до 180° від початкового курсу.</p>
         <p class="key-help" id="key-help" hidden><kbd>↑</kbd> уперед <kbd>↓</kbd> назад <kbd>←</kbd> ліворуч <kbd>→</kbd> праворуч. <span id="key-mode-help">Відпустіть стрілку, щоб зупинити колеса.</span></p>
         <details class="calibration">
           <summary>Калібрування траєкторії</summary>
@@ -986,8 +986,8 @@
         4: 'Зупинка: лінію втрачено',
       };
       const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
-      const firmwareProtocol = 12;
-      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8', 10: '3.8.1', 11: '3.8.2', 12: '3.8.3' };
+      const firmwareProtocol = 13;
+      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8', 10: '3.8.1', 11: '3.8.2', 12: '3.8.3', 13: '3.8.4' };
       const serviceId = 0xffe0;
       const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
       const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
@@ -1029,7 +1029,8 @@
       const folderAccess = { mode: 'readwrite' };
       const speedProfiles = defaultCalibration.speeds.map(profile => ({ ...profile }));
       const forwardSamples = speedProfiles.map(() => ({ elapsed: 0, value: '' }));
-      let speedIndex = defaultCalibration.speedIndex;
+      let preferredSpeedIndex = defaultCalibration.speedIndex;
+      let speedIndex = preferredSpeedIndex;
       let calibration;
       let calibrationActive = false;
       let calibrationMessage = '';
@@ -1043,6 +1044,7 @@
       let ready = false;
       let supportsLine = false;
       let supportsLineTiming = false;
+      let supportsLinePacing = false;
       const pulseIntervalMs = 160;
       let lastPulse = -Infinity;
       let connecting = false;
@@ -1087,7 +1089,8 @@
         for (const [index, profile] of settings.speeds.entries()) {
           for (const name of speedRates) speedProfiles[index][name] = profile[name];
         }
-        speedIndex = settings.speedIndex;
+        preferredSpeedIndex = settings.speedIndex;
+        speedIndex = modeSelect.value === 'line' ? 0 : preferredSpeedIndex;
         speedSelect.value = String(speedIndex + 1);
         setSpeedFields();
         for (const test of calibrationTests) {
@@ -1220,7 +1223,7 @@
         }
         const rates = Object.fromEntries(sharedRates.map(name => [name, fields[name].valueAsNumber]));
         const speeds = Object.fromEntries(speedKeys.map((key, index) => [key, speedProfiles[index]]));
-        const settings = JSON.stringify({ version: 2, ...rates, activeSpeed: speedKeys[speedIndex], speeds }, null, 2) + '\n';
+        const settings = JSON.stringify({ version: 2, ...rates, activeSpeed: speedKeys[preferredSpeedIndex], speeds }, null, 2) + '\n';
         fileStatus.textContent = 'Записуємо calibration.json…';
         writeSettings = writeSettings.then(async () => {
           let writable;
@@ -1333,12 +1336,13 @@
         advanceLinePose(time);
         Object.assign(frame.line, { mask, time, left, right });
         const moving = Boolean(left || right);
+        const paused = supportsLinePacing && mask !== 0 && !moving;
         const searching = mask === 0 && moving && left === -right;
         const gap = mask === 0 && moving && !searching;
-        const label = !moving ? 'Привід зупинено' : searching ? 'Пошук лінії' : gap ? 'Короткий провал сигналу'
+        const label = paused ? 'Пауза повільного ходу' : !moving ? 'Привід зупинено' : searching ? 'Пошук лінії' : gap ? 'Короткий провал сигналу'
           : left < right ? 'Корекція ліворуч'
           : right < left ? 'Корекція праворуч' : 'Рух прямо';
-        const reason = searching ? (left < right ? 'Розворот ліворуч на місці.' : 'Розворот праворуч на місці.')
+        const reason = paused ? 'Пауза між імпульсами руху.' : searching ? (left < right ? 'Розворот ліворуч на місці.' : 'Розворот праворуч на місці.')
           : gap ? 'Попередню команду коротко утримано.' : moving ? 'Керування за нижніми датчиками.'
           : 'Очікуємо підтвердження лінії або зупинку заїзду.';
         frame.phase = label;
@@ -1494,7 +1498,7 @@
         stopButton.disabled = !ready || !active || ending;
         modeSelect.disabled = active;
         lineOption.disabled = !supportsLine;
-        speedSelect.disabled = settingsLocked;
+        speedSelect.disabled = settingsLocked || modeSelect.value === 'line';
         folderButton.disabled = !canPickFolder || settingsLocked;
         for (const input of Object.values(fields)) input.disabled = settingsLocked;
         displayCalibration(settingsLocked);
@@ -1519,7 +1523,11 @@
         maintaining = connecting = starting = ending = ready = holdBusy = repeatHold = false;
         supportsLine = false;
         supportsLineTiming = false;
-        if (modeSelect.value === 'line') modeSelect.value = 'auto';
+        supportsLinePacing = false;
+        if (modeSelect.value === 'line') {
+          modeSelect.value = 'auto';
+          setActiveSpeed(preferredSpeedIndex);
+        }
         if (calibrationActive) calibrationMessage = 'Маневр перервано. Після під’єднання повторіть вимір.';
         calibrationActive = false;
         releaseAllKeys();
@@ -1711,6 +1719,7 @@
           ready = true;
           supportsLine = hello.version >= 9;
           supportsLineTiming = hello.version >= 12;
+          supportsLinePacing = hello.version >= 13;
           worldGrid.clear();
           frame = emptyFrame();
           message = `Під’єднано · ${device.name || 'DX‑BT24'} · прошивка ${firmwareReleases[hello.version]}`;
@@ -1833,16 +1842,27 @@
         }
       }
 
-      function changeSpeed() {
+      function setActiveSpeed(index) {
+        speedSelect.value = String(index + 1);
+        if (index === speedIndex) return;
         const forwardTest = calibrationTests[2];
         rememberSpeed();
         forwardSamples[speedIndex] = { elapsed: forwardTest.elapsed, value: forwardTest.measured.value };
-        speedIndex = Number(speedSelect.value) - 1;
+        speedIndex = index;
         const sample = forwardSamples[speedIndex];
         forwardTest.elapsed = sample.elapsed;
         forwardTest.measured.value = sample.value;
         setSpeedFields();
         calibrationMessage = '';
+      }
+
+      function changeSpeed() {
+        if (modeSelect.value === 'line') {
+          setActiveSpeed(0);
+          return;
+        }
+        preferredSpeedIndex = Number(speedSelect.value) - 1;
+        setActiveSpeed(preferredSpeedIndex);
         saveCalibration();
         display();
       }
@@ -1878,6 +1898,7 @@
         if (!ready || movementActive() || ending || folderBusy || !inLiveMode()) return;
         const mode = modeSelect.value;
         if (mode === 'line' && !supportsLine) return;
+        setActiveSpeed(mode === 'line' ? 0 : preferredSpeedIndex);
         const invalid = Object.values(fields).find(input => !validCalibration(input.valueAsNumber));
         if (invalid) { invalid.closest('details').open = true; invalid.reportValidity(); return; }
         calibration = Object.fromEntries(Object.entries(fields).map(([name, input]) => [name, input.valueAsNumber]));
@@ -1905,7 +1926,10 @@
       });
       connectButton.addEventListener('click', connect);
       stopButton.addEventListener('click', stop);
-      modeSelect.addEventListener('change', display);
+      modeSelect.addEventListener('change', () => {
+        setActiveSpeed(modeSelect.value === 'line' ? 0 : preferredSpeedIndex);
+        display();
+      });
       speedSelect.addEventListener('change', changeSpeed);
       picker.addEventListener('change', switchSource);
       window.addEventListener('keydown', newKey);

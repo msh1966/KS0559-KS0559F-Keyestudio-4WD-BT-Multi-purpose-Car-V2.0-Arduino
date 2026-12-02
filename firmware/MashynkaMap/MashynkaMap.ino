@@ -23,6 +23,7 @@ const uint16_t manualLimitMs = 420;
 const uint16_t overrideIdleMs = 1000;
 const uint16_t progressIntervalMs = 200;
 const uint16_t lineSampleMs = 35, lineReportMs = 160;
+const uint16_t lineDriveHalfPeriodMs = 3 * lineSampleMs;
 const uint16_t lineSideMemoryMs = 175;
 const uint16_t defaultLineQuarterMs = 625, maxLineQuarterMs = 2500;
 const uint16_t calibrationMinMs = 100, calibrationMaxMs = 4000;
@@ -58,7 +59,7 @@ bool overrideReleased = false;
 bool manualForwardBlocked = false;
 uint8_t calibrationTest = 0, calibrationDigits = 0, requestedTest = 0;
 uint16_t requestedMs = 0;
-uint32_t lastLineSeen = 0, lastLineSample = 0, lastLineSideAt = 0;
+uint32_t lastLineSeen = 0, lastLineSample = 0, lastLineSideAt = 0, linePaceStarted = 0;
 uint8_t lastLineMask = 0xff;
 bool lookingForFirstLine = false;
 int8_t lastLineSide = 0;
@@ -284,7 +285,7 @@ bool calibrationObstacle() {
 void beginTracking() {
   phase = TRACK;
   const uint32_t now = millis();
-  lastLineSeen = lastLineSideAt = lastProgress = now;
+  lastLineSeen = lastLineSideAt = linePaceStarted = lastProgress = now;
   lastLineSample = now - lineSampleMs;
   lastLineMask = 0xff;
   lookingForFirstLine = true;
@@ -311,17 +312,13 @@ void reportLine(uint32_t now, uint8_t mask) {
 bool searchLine(uint32_t now, bool recentSide) {
   if (lineSweep && now - lineSweepStarted < lineSweepDuration) return true;
 
-  const uint8_t sweepLimit = recentSide ? 2 : 3;
-  if (lineSweep >= sweepLimit) return false;
+  if (lineSweep >= 2) return false;
 
   ++lineSweep;
   lineSweepSide = lineSweep == 1 ? (recentSide ? lastLineSide : -1) : -lineSweepSide;
   const uint16_t quarter = lineSweepSide < 0 ? leftLineQuarter : rightLineQuarter;
-  // Після 90° в один бік до протилежної межі потрібно 180°.
-  // Без свіжого сигналу спочатку робимо пробний поворот на 30°.
-  if (lineSweep == 1) lineSweepDuration = recentSide ? quarter : max(1U, quarter / 3U);
-  else if (lineSweep == 2 && !recentSide) lineSweepDuration = quarter + quarter / 3U;
-  else lineSweepDuration = 2U * quarter;
+  // Від першої межі 180° до протилежної перевіряємо обидві півокружності.
+  lineSweepDuration = (lineSweep == 1 ? 2U : 4U) * quarter;
 
   const int16_t power = autoForwardEfforts[0];
   lineSweepStarted = now;
@@ -343,20 +340,23 @@ void trackLine(uint32_t now) {
   const uint16_t searchAt = recentSide ? 35 : 70;
   bool stop = false;
   if (mask) {
+    if (lookingForFirstLine || lineSweep) linePaceStarted = now;
     lookingForFirstLine = false;
     lineSweep = 0;
     lastLineSeen = now;
-    const int16_t outer = forwardPower(true);
     if (left != right) {
       lastLineSide = left ? -1 : 1;
       lastLineSideAt = now;
+    }
+    // Зберігаємо тягу низької швидкості й робимо паузи між імпульсами руху.
+    const bool driving = (now - linePaceStarted) % (2U * lineDriveHalfPeriodMs) < lineDriveHalfPeriodMs;
+    const int16_t outer = autoForwardEfforts[0];
+    if (!driving) setLineDrive(0, 0);
+    else if (left != right) {
       const int16_t inner = middle ? outer - 28 : -outer / 2;
       setLineDrive(left ? inner : outer, right ? inner : outer);
     } else setLineDrive(outer, outer);
-  } else if (lookingForFirstLine) {
-    const int16_t power = autoForwardEfforts[0];
-    setLineDrive(-power, power);
-  } else if (sinceLine >= searchAt) {
+  } else if (lookingForFirstLine || sinceLine >= searchAt) {
     stop = !searchLine(now, recentSide);
     if (stop) setLineDrive(0, 0);
   }
@@ -398,7 +398,7 @@ void readCommands() {
       calibrationDigits = 0;
     }
     switch (command) {
-      case 'Q': Serial.println(F("R,12")); break;
+      case 'Q': Serial.println(F("R,13")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'C': calibrationDigits = 5; requestedMs = 0; break;
       case 'A':
