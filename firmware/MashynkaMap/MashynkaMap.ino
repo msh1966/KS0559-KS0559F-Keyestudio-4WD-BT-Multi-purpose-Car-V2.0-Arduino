@@ -8,7 +8,8 @@ const uint8_t servoPin = A3, trigPin = 12, echoPin = 13;
 
 // Початкові значення. Після вимірювань уточніть їх разом із калібруванням у вебвікні.
 const uint8_t effort = 125;
-const uint8_t autoForwardEffort = 100;
+const uint8_t autoForwardEfforts[] = {80, 90, 100};
+const uint8_t manualForwardEfforts[] = {90, 105, 125};
 const uint16_t clearDrivingMs = 1000;
 const uint16_t retreatMs = 1000;  // Номінально 20 см за 20 см/с заднім ходом.
 const uint8_t maxRetreats = 3;
@@ -20,14 +21,16 @@ const uint16_t heartbeatLimitMs = 1100;
 const uint16_t manualLimitMs = 420;
 const uint16_t overrideIdleMs = 1000;
 const uint16_t progressIntervalMs = 200;
+const uint16_t calibrationMinMs = 100, calibrationMaxMs = 4000;
 const uint8_t guardDistanceCm = 18;
 const uint8_t forwardDistanceCm = 30;
 const uint8_t diagonalDistanceCm = 19;
 const int8_t scanAngles[] = {-90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90};
 const uint8_t scanCount = sizeof(scanAngles) / sizeof(scanAngles[0]);
 
-enum Phase : uint8_t { IDLE, SCAN, CENTER, DRIVE, SETTLE, MANUAL };
+enum Phase : uint8_t { IDLE, SCAN, CENTER, DRIVE, SETTLE, MANUAL, CAL_CENTER, CAL_DRIVE };
 enum StopReason : uint8_t { OPERATOR = 1, LINK_TIMEOUT, NO_CLEARANCE };
+const uint8_t calibrationBlocked = 4;
 
 Servo scanner;
 Phase phase = IDLE;
@@ -41,11 +44,14 @@ int8_t sweepDirection = 1;
 int16_t ranges[scanCount];
 int8_t motion = 0;  // 1 і -1 — рух, інші від’ємні й додатні коди — повороти.
 uint16_t motionMs = 0;
+uint8_t speedLevel = 2;
 bool heartbeatSeen = false;
 bool avoidPending = false;
 bool temporaryManual = false;
 bool overrideReleased = false;
 bool manualForwardBlocked = false;
+uint8_t calibrationTest = 0, calibrationDigits = 0, requestedTest = 0;
+uint16_t requestedMs = 0;
 
 void printEvent(char type, uint32_t now) {
   Serial.print(type);
@@ -106,7 +112,25 @@ void finishDrive() {
   motion = 0;
 }
 
+bool calibrating() {
+  return phase == CAL_CENTER || phase == CAL_DRIVE;
+}
+
+void finishCalibration(uint8_t result) {
+  setDrive(0, 0);
+  const uint32_t now = millis();
+  const uint32_t elapsed = phase == CAL_DRIVE ? now - driveSince : 0;
+  motion = 0;
+  phase = IDLE;
+  heartbeatSeen = false;
+  printEvent('K', now);
+  Serial.print(','); Serial.print(calibrationTest);
+  Serial.print(','); Serial.print(elapsed);
+  Serial.print(','); Serial.println(result);
+}
+
 void stopRun(StopReason reason) {
+  if (calibrating()) finishCalibration(reason);
   if (phase == DRIVE || (phase == MANUAL && motion != 0)) finishDrive();
   setDrive(0, 0);
   motion = 0;
@@ -146,8 +170,12 @@ void reportEcho(int8_t angle, uint16_t echo) {
   Serial.print(','); Serial.println(echo);
 }
 
+uint8_t forwardPower(bool automatic) {
+  return automatic ? autoForwardEfforts[speedLevel] : manualForwardEfforts[speedLevel];
+}
+
 void applyMotion(uint16_t duration) {
-  const uint8_t power = phase == DRIVE && motion == 1 ? autoForwardEffort : effort;
+  const uint8_t power = motion == 1 ? forwardPower(phase == DRIVE) : effort;
   setDrive(motion, power);
   driveSince = millis();
   lastGuard = driveSince;
@@ -173,7 +201,7 @@ void reportMode(bool manual) {
 
 void manualCommand(int8_t code) {
   const uint32_t now = millis();
-  if (phase == IDLE || now - lastHeartbeat >= heartbeatLimitMs) return;
+  if (phase == IDLE || calibrating() || now - lastHeartbeat >= heartbeatLimitMs) return;
   if (phase != MANUAL) {
     if (code == 0) return;
     if (phase == DRIVE) finishDrive();
@@ -218,12 +246,42 @@ void manualCommand(int8_t code) {
   applyMotion(0);
 }
 
+void beginCalibration(uint8_t test, uint16_t duration) {
+  if (phase != IDLE || !heartbeatSeen || millis() - lastHeartbeat >= heartbeatLimitMs
+      || test > 2 || duration < calibrationMinMs || duration > calibrationMaxMs) return;
+  calibrationTest = test;
+  motion = test == 0 ? -90 : test == 1 ? 90 : 1;
+  motionMs = duration;
+  pointSensor(0);
+  phaseSince = millis();
+  phase = CAL_CENTER;
+}
+
+bool calibrationObstacle() {
+  const uint16_t echo = readEcho();
+  return echo && echo < guardDistanceCm * 58;
+}
+
 void readCommands() {
   // Обмеження не дає потоку UART затримати перевірку зупинки.
   for (uint8_t count = 0; count < 16 && Serial.available(); ++count) {
-    switch (Serial.read()) {
-      case 'Q': Serial.println(F("R,5")); break;
+    const int command = Serial.read();
+    if (calibrationDigits != 0) {
+      if (command >= '0' && command <= '9') {
+        if (calibrationDigits == 5) requestedTest = command - '0';
+        else requestedMs = requestedMs * 10 + command - '0';
+        if (--calibrationDigits == 0) beginCalibration(requestedTest, requestedMs);
+        continue;
+      }
+      calibrationDigits = 0;
+    }
+    switch (command) {
+      case 'Q': Serial.println(F("R,6")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
+      case 'C': calibrationDigits = 5; requestedMs = 0; break;
+      case '1': case '2': case '3':
+        if (phase == IDLE) speedLevel = command - '1';
+        break;
       case 'B': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(false); break;
       case 'J': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(true); break;
       case 'F': manualCommand(1); break;
@@ -384,6 +442,23 @@ void loop() {
       else if (motion == 0 && now - lastGuard >= 320 && now - phaseSince >= servoSettleMs) {
         lastGuard = now;
         reportEcho(0, readEcho());
+      }
+      break;
+    case CAL_CENTER:
+      if (now - phaseSince < servoSettleMs) break;
+      if (motion == 1 && calibrationObstacle()) {
+        finishCalibration(calibrationBlocked);
+        break;
+      }
+      setDrive(motion, motion == 1 ? forwardPower(true) : effort);
+      driveSince = lastGuard = millis();
+      phase = CAL_DRIVE;
+      break;
+    case CAL_DRIVE:
+      if (now - driveSince >= motionMs) finishCalibration(0);
+      else if (motion == 1 && now - lastGuard >= 80) {
+        lastGuard = now;
+        if (calibrationObstacle()) finishCalibration(calibrationBlocked);
       }
       break;
     case IDLE: break;

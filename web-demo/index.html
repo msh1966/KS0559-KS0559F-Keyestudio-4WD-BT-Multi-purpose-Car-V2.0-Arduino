@@ -74,9 +74,17 @@
     .key-help kbd { min-width: 24px; display: inline-block; margin-right: 3px; border: 1px solid #465d78; border-radius: 5px; padding: 1px 4px; color: var(--text); text-align: center; }
     .calibration { flex-basis: 100%; color: var(--muted); font-size: .88rem; }
     .calibration summary { cursor: pointer; width: fit-content; }
+    .calibration-card { margin-top: 10px; padding: 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--page); }
+    .calibration-card p { margin: 0 0 12px; }
+    .calibration-tests { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; }
+    .calibration-test { display: grid; align-content: start; gap: 6px; }
+    .calibration-test label { display: grid; gap: 5px; }
+    .calibration-card output { font-variant-numeric: tabular-nums; color: var(--text); }
+    .calibration-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+    .calibration-card details { margin-top: 14px; }
     .calibration-fields { display: flex; flex-wrap: wrap; gap: 8px 17px; margin-top: 8px; }
     .calibration-fields label { display: flex; align-items: baseline; gap: 5px; }
-    .calibration-fields input { width: 76px; padding: 4px 6px; background: var(--page); color: var(--text); border: 1px solid var(--border); border-radius: 4px; }
+    .calibration input { width: 94px; padding: 6px 8px; background: var(--page); color: var(--text); border: 1px solid var(--border); border-radius: 4px; }
     .timeline { display: flex; align-items: center; gap: 10px; min-width: 147px; flex: 1; margin-left: 9px; }
     .timeline input { min-width: 50px; width: 100%; margin: 0; cursor: pointer; }
     #position { flex-shrink: 0; color: var(--muted); font-size: .84rem; font-variant-numeric: tabular-nums; }
@@ -160,7 +168,7 @@
 
     <section class="panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.3</span></h2>
+        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.4</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -204,20 +212,51 @@
       <div class="transport" id="live-controls" aria-label="Керування реальною машинкою" hidden>
         <button id="live-connect" type="button">Під’єднати Bluetooth</button>
         <label>Режим <select id="live-mode"><option value="auto">Авто</option><option value="manual">Ручний</option></select></label>
+        <label>Швидкість уперед <select id="live-speed">
+          <option value="1">Низька</option>
+          <option value="2">Середня</option>
+          <option value="3" selected>Висока</option>
+        </select></label>
         <button id="live-start" type="button" disabled>Запустити</button>
         <button id="live-stop" type="button" disabled>Стоп</button>
         <span class="link-state" id="live-status" role="status">Bluetooth від’єднано</span>
         <p class="key-help" id="key-help" hidden><kbd>↑</kbd> уперед <kbd>↓</kbd> назад <kbd>←</kbd> ліворуч <kbd>→</kbd> праворуч. <span id="key-mode-help">Відпустіть стрілку, щоб зупинити колеса.</span></p>
         <details class="calibration">
-          <summary>Калібрування карти</summary>
-          <div class="calibration-fields">
-            <label>Уперед вручну, см/с <input id="cal-forward" type="number" value="20" min="0.1" step="any" required></label>
-            <label>Уперед в авто, см/с <input id="cal-auto-forward" type="number" value="10" min="0.1" step="any" required></label>
-            <label>Назад, см/с <input id="cal-reverse" type="number" value="20" min="0.1" step="any" required></label>
-            <label>Ліворуч, °/с <input id="cal-left" type="number" value="90" min="0.1" step="any" required></label>
-            <label>Праворуч, °/с <input id="cal-right" type="number" value="90" min="0.1" step="any" required></label>
+          <summary>Калібрування траєкторії</summary>
+          <div class="calibration-card">
+            <p>Поставте машинку на вільну ділянку й запустіть пробний маневр. Після зупинки введіть виміряний на підлозі кут або відстань. Проїзд калібрує автоматичний рух уперед для вибраної швидкості.</p>
+            <div class="calibration-tests">
+              <div class="calibration-test">
+                <button id="cal-test-left" type="button" disabled>↶ 90° ліворуч</button>
+                <label>Фактичний кут ліворуч, ° <input id="cal-measured-left" type="number" min="0.1" step="any" disabled></label>
+                <output id="cal-estimate-left" for="cal-measured-left"></output>
+              </div>
+              <div class="calibration-test">
+                <button id="cal-test-right" type="button" disabled>↷ 90° праворуч</button>
+                <label>Фактичний кут праворуч, ° <input id="cal-measured-right" type="number" min="0.1" step="any" disabled></label>
+                <output id="cal-estimate-right" for="cal-measured-right"></output>
+              </div>
+              <div class="calibration-test">
+                <button id="cal-test-autoForward" type="button" disabled>↑ 20 см уперед</button>
+                <label>Фактична відстань, см <input id="cal-measured-autoForward" type="number" min="0.1" step="any" disabled></label>
+                <output id="cal-estimate-autoForward" for="cal-measured-autoForward"></output>
+              </div>
+            </div>
+            <div class="calibration-footer">
+              <button id="cal-save" type="button" disabled>Застосувати виміри</button>
+              <span id="cal-status" role="status">Маневри доступні після під’єднання Bluetooth.</span>
+            </div>
+            <details>
+              <summary>Коефіцієнти карти</summary>
+              <div class="calibration-fields">
+                <label>Уперед вручну, см/с <input id="cal-forward" type="number" value="20" min="0.1" step="any" required></label>
+                <label>Уперед в авто, см/с <input id="cal-auto-forward" type="number" value="10" min="0.1" step="any" required></label>
+                <label>Назад, см/с <input id="cal-reverse" type="number" value="20" min="0.1" step="any" required></label>
+                <label>Ліворуч, °/с <input id="cal-left" type="number" value="90" min="0.1" step="any" required></label>
+                <label>Праворуч, °/с <input id="cal-right" type="number" value="90" min="0.1" step="any" required></label>
+              </div>
+            </details>
           </div>
-          <p>Для калібрування поверніть машинку в кожен бік, виміряйте кут на підлозі й поділіть його на час повороту з журналу.</p>
         </details>
       </div>
     </section>
@@ -816,6 +855,7 @@
     
       const picker = get('data-source');
       const modeSelect = get('live-mode');
+      const speedSelect = get('live-speed');
       const connectButton = get('live-connect');
       const startButton = get('live-start');
       const stopButton = get('live-stop');
@@ -826,7 +866,7 @@
         3: 'Зупинка: проїзд і поворот заблоковані',
       };
       const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
-      const firmwareProtocol = 5;
+      const firmwareProtocol = 6;
       const serviceId = 0xffe0;
       const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
       const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
@@ -834,22 +874,47 @@
       const encoder = new TextEncoder();
       const motorModes = new Set([-90, -70, -35, -1, 1, 35, 70, 90]);
       const keyBytes = { up: 'F', down: 'V', left: 'L', right: 'R' };
-      const firmwareRelease = '3.3';
+      const firmwareRelease = '3.4';
       const fields = {
         forward: get('cal-forward'), autoForward: get('cal-auto-forward'), reverse: get('cal-reverse'),
         left: get('cal-left'), right: get('cal-right'),
       };
       const calibrationKey = 'mashynka-motion-calibration-v3';
       const validCalibration = value => Number.isFinite(value) && value >= 0.1;
+      const calibrationTests = ['left', 'right', 'autoForward'].map((name, code) => ({
+        name, code, target: code === 2 ? 20 : 90, unit: code === 2 ? 'см/с' : '°/с',
+        button: get(`cal-test-${name}`), measured: get(`cal-measured-${name}`),
+        estimate: get(`cal-estimate-${name}`), elapsed: 0,
+      }));
+      const saveButton = get('cal-save');
+      const measurementStatus = get('cal-status');
+      const speedProfiles = [
+        { forward: 14, autoForward: 8 },
+        { forward: 17, autoForward: 9 },
+        { forward: 20, autoForward: 10 },
+      ];
+      const forwardSamples = speedProfiles.map(() => ({ elapsed: 0, value: '' }));
+      let speedIndex = 2;
       let calibration;
+      let calibrationActive = false;
+      let calibrationMessage = '';
       try {
         const saved = JSON.parse(window.localStorage.getItem(calibrationKey));
-        for (const [name, input] of Object.entries(fields)) {
-          if (validCalibration(saved?.[name])) input.value = saved[name];
+        for (const name of ['left', 'right', 'reverse']) {
+          if (validCalibration(saved?.[name])) fields[name].value = saved[name];
         }
+        for (const [index, profile] of speedProfiles.entries()) {
+          const values = saved?.speeds?.[index] ?? (index === 2 ? saved : null);
+          for (const name of Object.keys(profile)) {
+            if (validCalibration(values?.[name])) profile[name] = values[name];
+          }
+        }
+        if (Number.isInteger(saved?.speedIndex) && speedProfiles[saved.speedIndex]) speedIndex = saved.speedIndex;
       } catch {
         // Браузер може вимкнути сховище для локального файлу.
       }
+      speedSelect.value = String(speedIndex + 1);
+      setSpeedFields();
       let device = null;
       let receiver = null;
       let writer = null;
@@ -875,6 +940,47 @@
       const worldGrid = new Map();
       let frame = emptyFrame();
       let demo = { frames, index, outline: get('outline').checked };
+
+      function setSpeedFields() {
+        for (const [name, value] of Object.entries(speedProfiles[speedIndex])) fields[name].value = value;
+      }
+
+      function rememberSpeed() {
+        for (const name of Object.keys(speedProfiles[speedIndex])) {
+          const value = fields[name].valueAsNumber;
+          if (validCalibration(value)) speedProfiles[speedIndex][name] = value;
+        }
+      }
+
+      function persistCalibration() {
+        rememberSpeed();
+        calibration = Object.fromEntries(Object.entries(fields).map(([name, input]) => [name, input.valueAsNumber]));
+        try {
+          window.localStorage.setItem(calibrationKey, JSON.stringify({ ...calibration, speeds: speedProfiles, speedIndex }));
+        } catch {}
+      }
+
+      const formatMeasurement = (value, decimals = 2) => value.toLocaleString('uk-UA', { maximumFractionDigits: decimals });
+      const measuredRate = test => test.elapsed && test.measured.valueAsNumber * 1000 / test.elapsed;
+      const rateChanged = test => validCalibration(measuredRate(test)) && measuredRate(test) !== fields[test.name].valueAsNumber;
+      const movementActive = () => starting || runMode !== null || calibrationActive;
+
+      function displayCalibration(active) {
+        const canRun = ready && inLiveMode() && !active && !connecting;
+        for (const test of calibrationTests) {
+          const rate = measuredRate(test);
+          const current = fields[test.name].valueAsNumber;
+          test.button.disabled = !canRun;
+          test.measured.disabled = !test.elapsed || active;
+          const elapsed = test.elapsed ? `${formatMeasurement(test.elapsed / 1000, 3)} с · ` : '';
+          const estimate = rateChanged(test) ? `Новий коефіцієнт ${formatMeasurement(rate)} ${test.unit}` : '';
+          const prior = validCalibration(current) ? `Зараз ${formatMeasurement(current)} ${test.unit}` : 'Вкажіть коефіцієнт';
+          test.estimate.textContent = elapsed + (estimate || prior);
+        }
+        saveButton.disabled = active || !calibrationTests.some(rateChanged);
+        measurementStatus.textContent = calibrationMessage || (!ready ? 'Маневри доступні після під’єднання Bluetooth.'
+          : active ? 'Зупиніть заїзд перед калібруванням.' : 'Виберіть пробний маневр.');
+      }
     
       function emptyFrame() {
         const pose = { x: 38, y: 90, heading: 0 };
@@ -1027,14 +1133,16 @@
       function inLiveMode() { return picker.value === 'live'; }
     
       function display() {
-        const active = starting || ending || runMode !== null;
+        const active = movementActive() || ending;
         status.textContent = message;
         connectButton.disabled = !supported || connecting || ending;
         connectButton.textContent = ready ? 'Від’єднати Bluetooth' : 'Під’єднати Bluetooth';
         startButton.disabled = !ready || !inLiveMode() || active || connecting;
         stopButton.disabled = !ready || !active || ending;
         modeSelect.disabled = active;
+        speedSelect.disabled = active;
         for (const input of Object.values(fields)) input.disabled = active;
+        displayCalibration(active);
         get('key-help').hidden = false;
         get('key-mode-help').textContent = modeSelect.value === 'auto'
           ? runMode === 'manual' ? 'Ручне перехоплення. Автоматика повертається приблизно за секунду після відпускання всіх стрілок.'
@@ -1053,6 +1161,8 @@
         const linked = device;
         controlEpoch += 1;
         maintaining = connecting = starting = ending = ready = holdBusy = repeatHold = false;
+        if (calibrationActive) calibrationMessage = 'Маневр перервано. Після під’єднання повторіть вимір.';
+        calibrationActive = false;
         releaseAllKeys();
         partialLine = '';
         discardLine = false;
@@ -1081,6 +1191,10 @@
         if (!fields.every(field => /^-?\d{1,10}$/.test(field))) return null;
         const [time, cycle, what, value, duration] = fields.map(Number);
         if (time < 0 || time > 0xffffffff) return null;
+        if (type === 'K' && fields.length === 4 && calibrationTests[cycle]
+            && what >= 0 && what <= 5000 && [0, 1, 2, 4].includes(value)) {
+          return { kind: 'calibration', test: cycle, elapsed: what, result: value };
+        }
         if ((type === 'B' || type === 'T') && fields.length === 2 && (cycle === 0 || cycle === 1)) {
           return { kind: type === 'B' ? 'begin' : 'mode', mode: cycle };
         }
@@ -1114,7 +1228,7 @@
             discardLine = false;
             if (!record) continue;
             for (const waiter of waiters) if (waiter.matches(record)) waiter.resolve(record);
-            if (ready && record.kind !== 'hello') {
+            if (ready && record.kind !== 'hello' && record.kind !== 'calibration') {
               applyEvent(record);
               redraw = true;
             }
@@ -1126,12 +1240,12 @@
         if (redraw) display();
       }
     
-      async function exchange(send, matches) {
+      async function exchange(send, matches, timeout = 1400) {
         let timer;
         const ticket = { matches };
         const result = new Promise((resolve, reject) => {
           Object.assign(ticket, { resolve, reject });
-          timer = window.setTimeout(() => reject(Error('Arduino не відповіла вчасно.')), 1400);
+          timer = window.setTimeout(() => reject(Error('Arduino не відповіла вчасно.')), timeout);
         });
         waiters.push(ticket);
         try {
@@ -1173,7 +1287,7 @@
       async function connect() {
         if (!supported || connecting) return;
         if (ready) {
-          if (runMode !== null || starting) await stop();
+          if (movementActive()) await stop();
           if (device) closeLink('Bluetooth від’єднано.');
           return;
         }
@@ -1244,6 +1358,8 @@
         if (ending || !ready) return;
         const epoch = ++controlEpoch;
         maintaining = false;
+        if (calibrationActive) calibrationMessage = 'Маневр скасовано. Запустіть його повторно для нового виміру.';
+        calibrationActive = false;
         releaseAllKeys();
         ending = true;
         display();
@@ -1258,7 +1374,7 @@
       }
     
       function pulse(urgent = false) {
-        if (!maintaining || !inLiveMode() || !ready) return;
+        if ((!maintaining && !calibrationActive) || !inLiveMode() || !ready) return;
         if (holdBusy) {
           repeatHold ||= urgent;
           return;
@@ -1266,7 +1382,7 @@
         holdBusy = true;
         const epoch = controlEpoch;
         const linked = device;
-        queued(() => `H${keyBytes[keys[held]] || 'N'}`, epoch).catch(error => {
+        queued(() => calibrationActive ? 'H' : `H${keyBytes[keys[held]] || 'N'}`, epoch).catch(error => {
           if (epoch === controlEpoch) closeLink(error.message);
         }).finally(() => {
           if (linked !== device) return;
@@ -1285,7 +1401,7 @@
           demo = { frames, index, outline: get('outline').checked };
           get('outline').checked = false;
         } else {
-          if (runMode !== null || starting) void stop();
+          if (movementActive()) void stop();
           ({ frames, index } = demo);
           get('outline').checked = demo.outline;
         }
@@ -1311,19 +1427,79 @@
         held = [...pressedKeys].at(-1) ?? '';
         pulse(true);
       }
+
+      async function runCalibration(test) {
+        if (!ready || movementActive() || connecting || ending || !inLiveMode() || document.hidden) return;
+        const rate = fields[test.name].valueAsNumber;
+        const planned = Math.round(1000 * test.target / rate);
+        const duration = planned >= 100 && planned <= 4000 ? planned : test.code === 2 ? 2000 : 1000;
+        const request = `H${speedSelect.value}C${test.code}${String(duration).padStart(4, '0')}`;
+        const epoch = ++controlEpoch;
+        test.elapsed = 0;
+        test.measured.value = '';
+        calibrationActive = true;
+        calibrationMessage = `Пробний маневр триває · ${formatMeasurement(duration / 1000, 3)} с роботи двигунів.`;
+        display();
+        try {
+          const reply = await exchange(() => queued(request, epoch),
+            record => record.kind === 'calibration' && record.test === test.code, duration + 1800);
+          if (epoch !== controlEpoch) return;
+          if (reply.result === 0 && reply.elapsed >= duration) {
+            test.elapsed = reply.elapsed;
+            calibrationMessage = 'Маневр завершено. Введіть виміряне значення й застосуйте його.';
+          } else if (reply.result === 4) {
+            calibrationMessage = 'Спрацював захист від перешкод. Переставте машинку й повторіть проїзд.';
+          } else {
+            calibrationMessage = 'Маневр перервано. Запустіть його повторно для нового виміру.';
+          }
+        } catch (error) {
+          if (epoch === controlEpoch) closeLink(error.message);
+        } finally {
+          if (epoch === controlEpoch) {
+            calibrationActive = false;
+            display();
+          }
+        }
+      }
+
+      function changeSpeed() {
+        const forwardTest = calibrationTests[2];
+        rememberSpeed();
+        forwardSamples[speedIndex] = { elapsed: forwardTest.elapsed, value: forwardTest.measured.value };
+        speedIndex = Number(speedSelect.value) - 1;
+        const sample = forwardSamples[speedIndex];
+        forwardTest.elapsed = sample.elapsed;
+        forwardTest.measured.value = sample.value;
+        setSpeedFields();
+        calibrationMessage = '';
+        display();
+      }
+
+      for (const test of calibrationTests) {
+        test.button.addEventListener('click', () => runCalibration(test));
+        test.measured.addEventListener('input', () => displayCalibration(movementActive() || ending));
+      }
+      saveButton.addEventListener('click', () => {
+        if (movementActive() || ending || saveButton.disabled) return;
+        for (const test of calibrationTests) {
+          if (rateChanged(test)) fields[test.name].valueAsNumber = measuredRate(test);
+        }
+        persistCalibration();
+        calibrationMessage = 'Коефіцієнти застосовано. Можна повторити маневри для перевірки.';
+        display();
+      });
     
       startButton.addEventListener('click', async () => {
-        if (!ready || starting || ending || runMode !== null || !inLiveMode()) return;
+        if (!ready || movementActive() || ending || !inLiveMode()) return;
         const invalid = Object.values(fields).find(input => !validCalibration(input.valueAsNumber));
         if (invalid) { invalid.closest('details').open = true; invalid.reportValidity(); return; }
-        calibration = Object.fromEntries(Object.entries(fields).map(([name, input]) => [name, input.valueAsNumber]));
-        try { window.localStorage.setItem(calibrationKey, JSON.stringify(calibration)); } catch {}
+        persistCalibration();
         const mode = modeSelect.value;
         const epoch = ++controlEpoch;
         starting = true;
         display();
         try {
-          await exchange(() => queued(mode === 'manual' ? 'HJ' : 'HB', epoch),
+          await exchange(() => queued(`H${speedSelect.value}${mode === 'manual' ? 'J' : 'B'}`, epoch),
                          record => record.kind === 'begin' && record.mode === Number(mode === 'manual'));
           if (epoch === controlEpoch && inLiveMode() && !document.hidden) {
             maintaining = true;
@@ -1340,6 +1516,7 @@
       connectButton.addEventListener('click', connect);
       stopButton.addEventListener('click', stop);
       modeSelect.addEventListener('change', display);
+      speedSelect.addEventListener('change', changeSpeed);
       picker.addEventListener('change', switchSource);
       window.addEventListener('keydown', newKey);
       window.addEventListener('keyup', releaseKey);
@@ -1349,7 +1526,7 @@
         pulse(true);
       });
       document.addEventListener('visibilitychange', () => {
-        if (document.hidden && (runMode !== null || starting)) void stop();
+        if (document.hidden && movementActive()) void stop();
       });
       window.addEventListener('pagehide', () => {
         // Сторінка може закритися раніше, ніж завершиться запис у BLE.
