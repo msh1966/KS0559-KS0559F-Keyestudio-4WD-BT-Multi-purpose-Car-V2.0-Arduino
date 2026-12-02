@@ -79,6 +79,10 @@
     .calibration-tests { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; }
     .calibration-test { display: grid; align-content: start; gap: 6px; }
     .calibration-test label { display: grid; gap: 5px; }
+    .calibration-profiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 6px 12px; margin: 10px 0 0; }
+    .calibration-profiles > div { padding: 6px 8px; border: 1px solid var(--border); border-radius: 5px; }
+    .calibration-profiles dt { color: var(--text); font-weight: 650; }
+    .calibration-profiles dd { margin: 0; }
     .calibration-card output { font-variant-numeric: tabular-nums; color: var(--text); }
     .calibration-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
     .calibration-card details { margin-top: 14px; }
@@ -195,7 +199,7 @@
 
     <section class="panel" id="map-panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.6</span></h2>
+        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.6.1</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -273,6 +277,11 @@
               <button id="cal-save" type="button" disabled>Застосувати виміри</button>
               <span id="cal-status" role="status">Маневри доступні після під’єднання Bluetooth.</span>
             </div>
+            <dl class="calibration-profiles" aria-label="Коефіцієнти трьох швидкостей">
+              <div><dt>Низька</dt><dd id="cal-profile-low"></dd></div>
+              <div><dt>Середня</dt><dd id="cal-profile-medium"></dd></div>
+              <div><dt>Висока</dt><dd id="cal-profile-high"></dd></div>
+            </dl>
             <details>
               <summary>Коефіцієнти карти</summary>
               <div class="calibration-fields">
@@ -956,6 +965,7 @@
       const validCalibration = value => Number.isFinite(value) && value >= 0.1;
       const sharedRates = ['left', 'right', 'reverse'];
       const speedRates = ['forward', 'autoForward'];
+      const speedKeys = ['low', 'medium', 'high'];
       const defaultCalibration = {
         left: 225, right: 225, reverse: 20, speedIndex: 2,
         speeds: [
@@ -1045,11 +1055,15 @@
         calibrationMessage = '';
       }
 
-      function validSettings(settings) {
-        return settings?.version === 1 && sharedRates.every(name => validCalibration(settings[name]))
-          && Number.isInteger(settings.speedIndex) && settings.speedIndex >= 0 && settings.speedIndex < speedProfiles.length
-          && Array.isArray(settings.speeds) && settings.speeds.length === speedProfiles.length
-          && settings.speeds.every(profile => speedRates.every(name => validCalibration(profile?.[name])));
+      function parseSettings(text) {
+        const file = JSON.parse(text);
+        if (![1, 2].includes(file?.version) || !sharedRates.every(name => validCalibration(file[name]))) return null;
+        const speeds = file.version === 1 ? file.speeds : speedKeys.map(key => file.speeds?.[key]);
+        const speedIndex = file.version === 1 ? file.speedIndex : speedKeys.indexOf(file.activeSpeed);
+        if (!Number.isInteger(speedIndex) || speedIndex < 0 || speedIndex >= speedKeys.length
+            || !Array.isArray(speeds) || speeds.length !== speedKeys.length
+            || !speeds.every(profile => speedRates.every(name => validCalibration(profile?.[name])))) return null;
+        return { ...file, speedIndex, speeds };
       }
 
       async function folderPreference(folder) {
@@ -1087,8 +1101,8 @@
         if (file) {
           const text = await (await file.getFile()).text();
           let settings;
-          try { settings = JSON.parse(text); } catch {}
-          if (!validSettings(settings)) throw Error('Перевірте формат calibration.json. Файл залишено без змін.');
+          try { settings = parseSettings(text); } catch {}
+          if (!settings) throw Error('Перевірте формат calibration.json. Файл залишено без змін.');
           useCalibration(settings);
           fileStatus.textContent = 'Коефіцієнти завантажено з calibration.json.';
         } else {
@@ -1152,14 +1166,18 @@
 
       function saveCalibration() {
         rememberSpeed();
-        if (Object.values(fields).some(input => !validCalibration(input.valueAsNumber))) return;
+        if (Object.values(fields).some(input => !validCalibration(input.valueAsNumber))) {
+          fileStatus.textContent = 'Виправте числові значення в розділі «Коефіцієнти карти», щоб записати файл.';
+          return;
+        }
         const folder = activeFolder;
         if (!folder) {
           fileStatus.textContent = 'Зміни діють у цьому вікні. Для запису calibration.json оберіть папку index.html.';
           return;
         }
         const rates = Object.fromEntries(sharedRates.map(name => [name, fields[name].valueAsNumber]));
-        const settings = JSON.stringify({ version: 1, ...rates, speedIndex, speeds: speedProfiles }, null, 2) + '\n';
+        const speeds = Object.fromEntries(speedKeys.map((key, index) => [key, speedProfiles[index]]));
+        const settings = JSON.stringify({ version: 2, ...rates, activeSpeed: speedKeys[speedIndex], speeds }, null, 2) + '\n';
         fileStatus.textContent = 'Записуємо calibration.json…';
         writeSettings = writeSettings.then(async () => {
           let writable;
@@ -1168,7 +1186,7 @@
             writable = await file.createWritable();
             await writable.write(settings);
             await writable.close();
-            fileStatus.textContent = 'Збережено у calibration.json поруч з index.html.';
+            fileStatus.textContent = 'Усі три швидкості збережено в calibration.json.';
           } catch {
             if (writable) await writable.abort().catch(() => {});
             fileStatus.textContent = 'Запис не підтверджено. Перевірте доступ до папки та повторіть зміну.';
@@ -1177,9 +1195,17 @@
       }
 
       const formatMeasurement = (value, decimals = 2) => value.toLocaleString('uk-UA', { maximumFractionDigits: decimals });
-      const measuredRate = test => test.elapsed && test.measured.valueAsNumber * 1000 / test.elapsed;
+      const rateFromSample = (elapsed, value) => elapsed && value * 1000 / elapsed;
+      const measuredRate = test => rateFromSample(test.elapsed, test.measured.valueAsNumber);
       const rateChanged = test => validCalibration(measuredRate(test)) && measuredRate(test) !== fields[test.name].valueAsNumber;
       const movementActive = () => starting || runMode !== null || calibrationActive;
+
+      function pendingForwardRate(index) {
+        const sample = forwardSamples[index];
+        const rate = index === speedIndex ? measuredRate(calibrationTests[2]) : rateFromSample(sample.elapsed, Number(sample.value));
+        const saved = index === speedIndex ? fields.autoForward.valueAsNumber : speedProfiles[index].autoForward;
+        return validCalibration(rate) && rate !== saved ? rate : null;
+      }
 
       function displayCalibration(active) {
         const canRun = ready && inLiveMode() && !active && !connecting;
@@ -1193,7 +1219,17 @@
           const prior = validCalibration(current) ? `Зараз ${formatMeasurement(current)} ${test.unit}` : 'Вкажіть коефіцієнт';
           test.estimate.textContent = elapsed + (estimate || prior);
         }
-        saveButton.disabled = active || !calibrationTests.some(rateChanged);
+        let hasForwardChanges = false;
+        for (const [index, key] of speedKeys.entries()) {
+          const profile = speedProfiles[index];
+          const pending = pendingForwardRate(index);
+          hasForwardChanges ||= pending !== null;
+          const auto = `Авто ${formatMeasurement(profile.autoForward)} см/с`;
+          const manual = `Ручний ${formatMeasurement(profile.forward)} см/с`;
+          const draft = pending === null ? '' : ` · нове авто ${formatMeasurement(pending)} см/с`;
+          get(`cal-profile-${key}`).textContent = `${auto} · ${manual}${draft}`;
+        }
+        saveButton.disabled = active || !(hasForwardChanges || calibrationTests.slice(0, 2).some(rateChanged));
         measurementStatus.textContent = calibrationMessage || (!ready ? 'Маневри доступні після під’єднання Bluetooth.'
           : active ? 'Зупиніть заїзд перед калібруванням.' : 'Виберіть пробний маневр.');
       }
@@ -1714,7 +1750,13 @@
       folderButton.addEventListener('click', chooseCalibrationFolder);
       saveButton.addEventListener('click', () => {
         if (movementActive() || ending || folderBusy || saveButton.disabled) return;
-        for (const test of calibrationTests) {
+        rememberSpeed();
+        for (const [index, profile] of speedProfiles.entries()) {
+          const rate = pendingForwardRate(index);
+          if (rate !== null) profile.autoForward = rate;
+        }
+        setSpeedFields();
+        for (const test of calibrationTests.slice(0, 2)) {
           if (rateChanged(test)) fields[test.name].valueAsNumber = measuredRate(test);
         }
         saveCalibration();
