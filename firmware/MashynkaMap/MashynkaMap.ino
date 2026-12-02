@@ -24,6 +24,7 @@ const uint16_t overrideIdleMs = 1000;
 const uint16_t progressIntervalMs = 200;
 const uint16_t lineSampleMs = 25, lineReportMs = 160;
 const uint16_t lineLossMs = 2 * lineSampleMs;
+const uint16_t lineUnknownSideLossMs = 3 * lineSampleMs;
 const uint8_t lineConfirmSamples = 2;
 const uint16_t lineSideMemoryMs = 175;
 const uint16_t defaultLineQuarterMs = 625, maxLineQuarterMs = 2500;
@@ -68,7 +69,7 @@ int16_t lineLeft = 0, lineRight = 0;
 uint16_t leftLineQuarter = defaultLineQuarterMs, rightLineQuarter = defaultLineQuarterMs;
 uint16_t requestedLeftQuarter = 0, requestedRightQuarter = 0;
 uint8_t lineTimingDigits = 0;
-uint8_t lineSweep = 0, lineCenterHits = 0;
+uint8_t lineSweep = 0, lineCenterHits = 0, lineOppositeHits = 0;
 int8_t lineSweepSide = 0;
 uint32_t lineSweepStarted = 0;
 uint16_t lineSweepDuration = 0;
@@ -291,7 +292,7 @@ void beginTracking() {
   lastLineMask = 0xff;
   lookingForFirstLine = true;
   lastLineSide = lineEdgeSide = 0;
-  lineSweep = lineCenterHits = 0;
+  lineSweep = lineCenterHits = lineOppositeHits = 0;
   printEvent('B', now);
   Serial.println(F(",2"));
 }
@@ -312,6 +313,7 @@ void reportLine(uint32_t now, uint8_t mask) {
 
 void startLineSweep(uint32_t now, int8_t side) {
   ++lineSweep;
+  lineCenterHits = lineOppositeHits = 0;
   lineSweepSide = side;
   lineSweepStarted = now;
   const uint16_t quarter = side < 0 ? leftLineQuarter : rightLineQuarter;
@@ -348,11 +350,17 @@ void trackLine(uint32_t now) {
   const int16_t previousLeft = lineLeft, previousRight = lineRight;
   const uint32_t sinceLine = now - lastLineSeen;
   const bool recentSide = lastLineSide != 0 && lastLineSeen - lastLineSideAt <= lineSideMemoryMs;
+  const bool sideAtLoss = recentSide && lastLineSeen == lastLineSideAt;
   bool stop = false;
   if (lineSweep) {
-    if (sampleDue) lineCenterHits = middle ? lineCenterHits + 1 : 0;
-    if (lineCenterHits >= lineConfirmSamples) {
-      lineSweep = lineCenterHits = 0;
+    if (sampleDue) {
+      const bool oppositeEdge = mask == (lineSweepSide < 0 ? 1 : 4);
+      lineCenterHits = middle ? lineCenterHits + 1 : 0;
+      lineOppositeHits = oppositeEdge ? lineOppositeHits + 1 : 0;
+    }
+    if (lineCenterHits >= lineConfirmSamples || lineOppositeHits >= lineConfirmSamples) {
+      // Якщо стрічка підтвердилася з протилежного боку, корекція поверне до неї.
+      lineSweep = lineCenterHits = lineOppositeHits = 0;
       lookingForFirstLine = false;
       lastLineSeen = now;
       lineEdgeSide = 0;
@@ -370,8 +378,10 @@ void trackLine(uint32_t now) {
     steerAlongLine(left, middle, right, now);
   } else {
     lineEdgeSide = 0;
-    if (lookingForFirstLine || sinceLine >= lineLossMs) {
+    if (lookingForFirstLine || sinceLine >= (sideAtLoss ? lineLossMs : lineUnknownSideLossMs)) {
       startLineSweep(now, recentSide ? lastLineSide : -1);
+    } else if (!sideAtLoss && sinceLine >= lineLossMs) {
+      setLineDrive(0, 0);
     } else if (lineLeft < 0 || lineRight < 0) {
       setLineDrive(lineLeft < 0 ? 0 : lineLeft, lineRight < 0 ? 0 : lineRight);
     }
@@ -414,7 +424,7 @@ void readCommands() {
       calibrationDigits = 0;
     }
     switch (command) {
-      case 'Q': Serial.println(F("R,18")); break;
+      case 'Q': Serial.println(F("R,19")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'C': calibrationDigits = 5; requestedMs = 0; break;
       case 'A':
