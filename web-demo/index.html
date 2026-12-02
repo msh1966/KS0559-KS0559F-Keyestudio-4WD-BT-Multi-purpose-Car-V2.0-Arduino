@@ -1056,6 +1056,7 @@
       let supportsLineTiming = false;
       let supportsLinePacing = false;
       let supportsForwardLineSteering = false;
+      let supportsSignedLineSteering = false;
       let autoFrontClearance = [30, 35, 40];
       const lineLog = [];
       const lineLogLimit = 1200;
@@ -1332,16 +1333,27 @@
         const elapsed = (time - previousTime) >>> 0;
         if (elapsed === 0 || elapsed > 1100) return;
         const seconds = elapsed / 1000;
-        const reversing = left < 0 && right < 0;
-        const speed = reversing ? calibration.reverse : calibration.autoForward;
-        const reference = reversing ? pivotReferenceEffort : lineReferenceEfforts[speedIndex];
-        const distance = speed * (left + right) * seconds / (2 * reference);
-        const turn = left - right;
-        const turnRate = turn < 0 ? calibration.left : calibration.right;
-        const forwardSteering = supportsForwardLineSteering && left >= 0 && right >= 0;
-        const angle = forwardSteering
-          ? turn * speed * seconds * 180 / (reference * calibration.lineTrack * Math.PI)
-          : turnRate * turn * seconds / (2 * pivotReferenceEffort);
+        let distance, angle;
+        if (supportsSignedLineSteering && left !== -right) {
+          // На дузі оцінюємо швидкість кожного борту з урахуванням напряму.
+          const boardSpeed = effort => effort < 0 ? effort * calibration.reverse / pivotReferenceEffort
+            : effort * calibration.autoForward / lineReferenceEfforts[speedIndex];
+          const leftSpeed = boardSpeed(left);
+          const rightSpeed = boardSpeed(right);
+          distance = (leftSpeed + rightSpeed) * seconds / 2;
+          angle = (leftSpeed - rightSpeed) * seconds * 180 / (calibration.lineTrack * Math.PI);
+        } else {
+          const reversing = left < 0 && right < 0;
+          const speed = reversing ? calibration.reverse : calibration.autoForward;
+          const reference = reversing ? pivotReferenceEffort : lineReferenceEfforts[speedIndex];
+          const turn = left - right;
+          const turnRate = turn < 0 ? calibration.left : calibration.right;
+          const forwardSteering = supportsForwardLineSteering && left >= 0 && right >= 0;
+          distance = speed * (left + right) * seconds / (2 * reference);
+          angle = forwardSteering
+            ? turn * speed * seconds * 180 / (reference * calibration.lineTrack * Math.PI)
+            : turnRate * turn * seconds / (2 * pivotReferenceEffort);
+        }
         const halfTurn = asRadians(angle / 2);
         const chord = halfTurn === 0 ? distance : distance * Math.sin(halfTurn) / halfTurn;
         const origin = frame.pose;
@@ -1588,6 +1600,7 @@
         supportsLineTiming = false;
         supportsLinePacing = false;
         supportsForwardLineSteering = false;
+        supportsSignedLineSteering = false;
         if (modeSelect.value === 'line') {
           modeSelect.value = 'auto';
           setActiveSpeed(preferredSpeedIndex);
@@ -1785,6 +1798,7 @@
           supportsLineTiming = hello.version >= 12;
           supportsLinePacing = hello.version === 13;
           supportsForwardLineSteering = hello.version >= 15;
+          supportsSignedLineSteering = hello.version >= 19;
           autoFrontClearance = hello.version >= 17 ? [15, 18, 20] : [30, 35, 40];
           worldGrid.clear();
           frame = emptyFrame();
