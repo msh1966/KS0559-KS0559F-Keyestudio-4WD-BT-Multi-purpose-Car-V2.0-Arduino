@@ -23,7 +23,7 @@ const uint16_t manualLimitMs = 420;
 const uint16_t overrideIdleMs = 1000;
 const uint16_t progressIntervalMs = 200;
 const uint16_t lineSampleMs = 35, lineReportMs = 160;
-const uint16_t lineGapMs = 70, lineReverseSearchMs = 250, lineSearchLimitMs = 610;
+const uint16_t lineSideMemoryMs = 175;
 const uint16_t calibrationMinMs = 100, calibrationMaxMs = 4000;
 const uint8_t guardDistanceCm = 18;
 const uint8_t forwardDistanceCm = 30;
@@ -57,9 +57,10 @@ bool overrideReleased = false;
 bool manualForwardBlocked = false;
 uint8_t calibrationTest = 0, calibrationDigits = 0, requestedTest = 0;
 uint16_t requestedMs = 0;
-uint32_t lastLineSeen = 0, lastLineSample = 0;
+uint32_t lastLineSeen = 0, lastLineSample = 0, lastLineSideAt = 0;
 uint8_t lastLineMask = 0xff;
 bool lineAcquired = false;
+bool lineChannelsSwapped = false;
 int8_t lastLineSide = 0;
 int16_t lineLeft = 0, lineRight = 0;
 
@@ -273,13 +274,14 @@ bool calibrationObstacle() {
   return echo && echo < guardDistanceCm * 58;
 }
 
-void beginTracking() {
+void beginTracking(bool swapChannels) {
   phase = TRACK;
   const uint32_t now = millis();
-  lastLineSeen = lastProgress = now;
+  lastLineSeen = lastLineSideAt = lastProgress = now;
   lastLineSample = now - lineSampleMs;
   lastLineMask = 0xff;
   lineAcquired = false;
+  lineChannelsSwapped = swapChannels;
   lastLineSide = 0;
   printEvent('B', now);
   Serial.println(F(",2"));
@@ -302,28 +304,33 @@ void reportLine(uint32_t now, uint8_t mask) {
 void trackLine(uint32_t now) {
   if (now - lastLineSample < lineSampleMs) return;
   lastLineSample = now;
-  const bool left = digitalRead(lineLeftPin) == HIGH;
+  const bool left = digitalRead(lineChannelsSwapped ? lineRightPin : lineLeftPin) == HIGH;
   const bool middle = digitalRead(lineMiddlePin) == HIGH;
-  const bool right = digitalRead(lineRightPin) == HIGH;
+  const bool right = digitalRead(lineChannelsSwapped ? lineLeftPin : lineRightPin) == HIGH;
   const uint8_t mask = (left ? 4 : 0) | (middle ? 2 : 0) | (right ? 1 : 0);
   const int16_t previousLeft = lineLeft, previousRight = lineRight;
   const uint32_t sinceLine = now - lastLineSeen;
-  const bool stop = !mask && sinceLine >= (lineAcquired ? lineSearchLimitMs : 200);
+  const bool recentSide = lastLineSide != 0 && lastLineSeen - lastLineSideAt <= lineSideMemoryMs;
+  const uint16_t searchAt = recentSide ? 35 : 70;
+  const uint16_t reverseAt = searchAt + (recentSide ? 250 : 105);
+  const uint16_t searchLimit = reverseAt + (recentSide ? 560 : 420);
+  const bool stop = !mask && sinceLine >= (lineAcquired ? searchLimit : 200);
   if (mask) {
     lineAcquired = true;
     lastLineSeen = now;
     const int16_t outer = forwardPower(true);
     if (left != right) {
       lastLineSide = left ? -1 : 1;
-      const int16_t inner = middle ? outer - 28 : 0;
+      lastLineSideAt = now;
+      const int16_t inner = middle ? outer - 28 : -outer / 2;
       setLineDrive(left ? inner : outer, right ? inner : outer);
     } else setLineDrive(outer, outer);
   } else if (!lineAcquired || stop) {
     setLineDrive(0, 0);
-  } else if (sinceLine >= lineGapMs) {
-    // Після короткого провалу шукаємо на місці спочатку в останній відомий бік.
-    const int8_t firstSide = lastLineSide ? lastLineSide : -1;
-    const int8_t side = sinceLine < lineReverseSearchMs ? firstSide : -firstSide;
+  } else if (sinceLine >= searchAt) {
+    // Без свіжого бокового сигналу перший поворот короткий, а зворотний ширший.
+    const int8_t firstSide = recentSide ? lastLineSide : -1;
+    const int8_t side = sinceLine < reverseAt ? firstSide : -firstSide;
     const int16_t power = autoForwardEfforts[0];
     setLineDrive(side * power, -side * power);
   }
@@ -351,7 +358,7 @@ void readCommands() {
       calibrationDigits = 0;
     }
     switch (command) {
-      case 'Q': Serial.println(F("R,10")); break;
+      case 'Q': Serial.println(F("R,11")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'C': calibrationDigits = 5; requestedMs = 0; break;
       case '1': case '2': case '3':
@@ -359,7 +366,9 @@ void readCommands() {
         break;
       case 'B': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(false); break;
       case 'J': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(true); break;
-      case 'T': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) beginTracking(); break;
+      case 'T': case 'W':
+        if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) beginTracking(command == 'W');
+        break;
       case 'F': manualCommand(1); break;
       case 'V': manualCommand(-1); break;
       case 'L': manualCommand(-90); break;
