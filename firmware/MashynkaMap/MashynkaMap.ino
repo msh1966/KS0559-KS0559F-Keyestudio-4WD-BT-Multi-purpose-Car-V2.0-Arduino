@@ -14,8 +14,8 @@ const uint8_t manualForwardEfforts[] = {90, 105, 125};
 const uint16_t clearDrivingMs = 1000;
 const uint16_t retreatMs = 1000;  // Номінально 20 см за 20 см/с заднім ходом.
 const uint8_t maxRetreats = 3;
-const uint16_t left35Ms = 389, left70Ms = 778;
-const uint16_t right35Ms = 389, right70Ms = 778;
+const uint8_t maxTurnsBeforeRetreat = 2;
+const uint16_t left35Ms = 389, right35Ms = 389;
 const uint16_t servoSettleMs = 300;
 const uint16_t sweepStepMs = 83;  // 12 проміжків між крайніми відліками: 996 мс.
 const uint16_t heartbeatLimitMs = 1100;
@@ -48,7 +48,8 @@ uint32_t lastManual = 0;
 uint32_t lastProgress = 0, lastMovingEcho = 0;
 uint32_t overrideIdleSince = 0;
 uint32_t cycle = 0;
-uint8_t scanIndex = 0, retreatCount = 0;
+uint8_t scanIndex = 0, retreatCount = 0, autoTurnCount = 0;
+int8_t autoTurnSide = 0;
 int8_t sweepDirection = 1;
 int16_t ranges[scanCount];
 int8_t motion = 0;  // 1 і -1 — рух, інші від’ємні й додатні коди — повороти.
@@ -179,6 +180,8 @@ void startRun(bool manual) {
   temporaryManual = false;
   avoidPending = false;
   retreatCount = 0;
+  autoTurnCount = 0;
+  autoTurnSide = 0;
   printEvent('B', millis());
   Serial.print(','); Serial.println(manual ? 1 : 0);
   if (manual) beginManual();
@@ -244,6 +247,8 @@ void manualCommand(int8_t code) {
       temporaryManual = false;
       avoidPending = false;
       retreatCount = 0;
+      autoTurnCount = 0;
+      autoTurnSide = 0;
       ++cycle;
       reportMode(false);
       beginScan();
@@ -424,7 +429,7 @@ void readCommands() {
       calibrationDigits = 0;
     }
     switch (command) {
-      case 'Q': Serial.println(F("R,19")); break;
+      case 'Q': Serial.println(F("R,20")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'C': calibrationDigits = 5; requestedMs = 0; break;
       case 'A':
@@ -453,7 +458,7 @@ void readCommands() {
 
 int16_t turnScore(int16_t diagonal, int16_t side) {
   // Близьке відлуння збоку блокує поворот у цей бік.
-  if ((side >= 0 && side < guardDistanceCm) || (side < 0 && diagonal >= 0 && diagonal < 10)) return -1;
+  if ((side >= 0 && side < guardDistanceCm) || (diagonal >= 0 && diagonal < 10)) return -1;
   return 55 * (diagonal < 0 ? forwardDistanceCm : diagonal)
        + 45 * (side < 0 ? forwardDistanceCm : side);
 }
@@ -478,22 +483,32 @@ void chooseMotion() {
     motion = 1;
     motionMs = 0;
   } else {
-    // Більша вага діагонального виміру, як у вебсимуляції.
-    const int16_t leftScore = turnScore(leftNear, sectorDistance(-90, -60));
-    const int16_t rightScore = turnScore(rightNear, sectorDistance(60, 90));
-    if (leftScore < 0 && rightScore < 0) {
+    const int16_t leftSide = sectorDistance(-90, -60), rightSide = sectorDistance(60, 90);
+    const int16_t leftScore = turnScore(leftNear, leftSide), rightScore = turnScore(rightNear, rightSide);
+    const bool tightNiche = retreatCount == 0 && front >= 0 && front <= guardDistanceCm
+      && leftNear >= 0 && leftNear < 25 && rightNear >= 0 && rightNear < 25;
+    if ((leftScore < 0 && rightScore < 0) || tightNiche || autoTurnCount >= maxTurnsBeforeRetreat) {
       if (retreatCount >= maxRetreats) {
         stopRun(NO_CLEARANCE);
         return;
       }
       ++retreatCount;
+      autoTurnCount = 0;
       motion = -1;
       motionMs = retreatMs;
     } else {
-      const bool left = leftScore > rightScore;
-      const bool shortTurn = (left ? leftNear : rightNear) >= forwardDistanceCm;
-      motion = (left ? -1 : 1) * (shortTurn ? 35 : 70);
-      motionMs = left ? (shortTurn ? left35Ms : left70Ms) : (shortTurn ? right35Ms : right70Ms);
+      // Зберігаємо бік спроби, якщо він прохідний і протилежний не дає суттєво більшого просвіту.
+      const bool left = leftScore >= 0 && (rightScore < 0 || leftScore - 1200 * autoTurnSide > rightScore);
+      const int16_t diagonal = left ? leftNear : rightNear;
+      const int16_t side = left ? leftSide : rightSide;
+      const int16_t straight = ranges[scanCenter];
+      uint8_t degrees = diagonal >= forwardDistanceCm ? 35 : diagonal >= 22 ? 55 : 70;
+      if (degrees == 35 && autoTurnCount == 0 && straight >= 40) degrees = 20;
+      if (autoTurnCount != 0 && diagonal < forwardDistanceCm && side >= 35) degrees = 90;
+      autoTurnSide = left ? -1 : 1;
+      ++autoTurnCount;
+      motion = autoTurnSide * degrees;
+      motionMs = (static_cast<uint32_t>(left ? left35Ms : right35Ms) * degrees + 17) / 35;
     }
   }
   pointSensor(0);
@@ -593,7 +608,11 @@ void loop() {
       break;
     case DRIVE:
       if (motion == 1) {
-        if (now - driveSince >= clearDrivingMs) retreatCount = 0;
+        if (now - driveSince >= clearDrivingMs) {
+          retreatCount = 0;
+          autoTurnCount = 0;
+          autoTurnSide = 0;
+        }
         if (now - lastGuard >= sweepStepMs) scanWhileDriving(now);
       } else if (now - driveSince >= motionMs) {
         if (motion == -1) avoidPending = true;

@@ -207,7 +207,7 @@
 
     <section class="panel" id="map-panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8.10</span></h2>
+        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8.11</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -993,14 +993,14 @@
         4: 'Зупинка: лінію втрачено',
       };
       const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
-      const firmwareProtocol = 19;
-      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8', 10: '3.8.1', 11: '3.8.2', 12: '3.8.3', 13: '3.8.4', 14: '3.8.5', 15: '3.8.6', 16: '3.8.7', 17: '3.8.8', 18: '3.8.9', 19: '3.8.10' };
+      const firmwareProtocol = 20;
+      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8', 10: '3.8.1', 11: '3.8.2', 12: '3.8.3', 13: '3.8.4', 14: '3.8.5', 15: '3.8.6', 16: '3.8.7', 17: '3.8.8', 18: '3.8.9', 19: '3.8.10', 20: '3.8.11' };
       const serviceId = 0xffe0;
       const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
       const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
       const decoder = new TextDecoder();
       const encoder = new TextEncoder();
-      const motorModes = new Set([-90, -70, -35, -1, 1, 35, 70, 90]);
+      const motorModes = new Set([-90, -70, -55, -35, -20, -1, 1, 20, 35, 55, 70, 90]);
       const keyBytes = { up: 'F', down: 'V', left: 'L', right: 'R' };
       const firmwareRelease = firmwareReleases[firmwareProtocol];
       const lineReferenceEfforts = [80, 90, 100];
@@ -1057,6 +1057,7 @@
       let supportsLinePacing = false;
       let supportsForwardLineSteering = false;
       let supportsSignedLineSteering = false;
+      let supportsNicheRecovery = false;
       let autoFrontClearance = [30, 35, 40];
       const lineLog = [];
       const lineLogLimit = 1200;
@@ -1505,13 +1506,14 @@
           const kind = turning ? 'turn' : code === -1 ? 'reverse' : 'advance';
           const label = code === 1 ? 'Рух уперед' : code === -1 ? 'Рух назад' : `Поворот ${code < 0 ? 'ліворуч' : 'праворуч'}`;
           const input = frame.scan.map(sample => `${90 - sample.angle}° · ${distanceLabel(sample.distance)}`).join(', ');
-          const evaluated = runMode === 'auto' && frame.scan.length === angles.length
+          const evaluated = runMode === 'auto' && !supportsNicheRecovery && frame.scan.length === angles.length
             ? chooseMovement(frame.scan, recoveryPending, retreatCount, autoFrontClearance[speedIndex]) : null;
           recoveryPending = null;
           if (runMode === 'auto' && code === -1) retreatCount += 1;
           const explained = evaluated?.kind === kind && (!turning || code === evaluated.degrees);
           const reason = runMode === 'manual' ? 'Команда зі стрілки клавіатури.'
             : code === 1 ? 'Обрано повільний рух уперед зі скануванням на ходу.'
+            : supportsNicheRecovery && code === -1 ? 'Відступ для повторного огляду й вибору виходу.'
             : explained ? evaluated.reason : `Arduino видала команду. Отримані виміри: ${input || '—'}.`;
           const drive = {
             cycle: event.cycle, scan: [...frame.scan], kind,
@@ -1558,19 +1560,19 @@
         const active = movementActive() || ending;
         const settingsLocked = active || folderBusy;
         status.textContent = message;
-        connectButton.disabled = !supported || connecting || ending;
+        connectButton.disabled = !supported || !activeFolder || connecting || ending;
         connectButton.textContent = ready ? 'Від’єднати Bluetooth' : 'Під’єднати Bluetooth';
-        startButton.disabled = !ready || !inLiveMode() || settingsLocked || connecting;
+        startButton.disabled = !ready || !activeFolder || !inLiveMode() || settingsLocked || connecting;
         stopButton.disabled = !ready || !active || ending;
         modeSelect.disabled = active;
         lineOption.disabled = !supportsLine;
         speedSelect.disabled = settingsLocked || modeSelect.value === 'line';
         folderButton.disabled = !canPickFolder || settingsLocked;
-        startupFolderNotice.hidden = !canPickFolder || folderBusy || Boolean(activeFolder);
-        startupFolderButton.disabled = settingsLocked;
-        const startupPrompt = rememberedFolder
-          ? 'Підтвердьте доступ до збереженої папки, щоб завантажити calibration.json.'
-          : fileStatus.textContent;
+        startupFolderNotice.hidden = Boolean(activeFolder) || (!canPickFolder && !inLiveMode());
+        startupFolderButton.disabled = !canPickFolder || settingsLocked;
+        const startupPrompt = folderBusy ? 'Перевіряємо папку калібрування…' : rememberedFolder
+          ? 'Підтвердьте доступ до збереженої папки перед під’єднанням машинки.'
+          : 'Для під’єднання машинки потрібна папка калібрування. ' + fileStatus.textContent;
         if (startupFolderStatus.textContent !== startupPrompt) startupFolderStatus.textContent = startupPrompt;
         startupFolderButton.textContent = rememberedFolder ? 'Підтвердити доступ' : 'Обрати папку калібрування';
         for (const input of Object.values(fields)) input.disabled = settingsLocked;
@@ -1601,6 +1603,7 @@
         supportsLinePacing = false;
         supportsForwardLineSteering = false;
         supportsSignedLineSteering = false;
+        supportsNicheRecovery = false;
         if (modeSelect.value === 'line') {
           modeSelect.value = 'auto';
           setActiveSpeed(preferredSpeedIndex);
@@ -1738,7 +1741,7 @@
       }
     
       async function connect() {
-        if (!supported || connecting) return;
+        if (!supported || connecting || !activeFolder) return;
         if (ready) {
           if (movementActive()) await stop();
           if (device) closeLink('Bluetooth від’єднано.');
@@ -1799,6 +1802,7 @@
           supportsLinePacing = hello.version === 13;
           supportsForwardLineSteering = hello.version >= 15;
           supportsSignedLineSteering = hello.version >= 19;
+          supportsNicheRecovery = hello.version >= 20;
           autoFrontClearance = hello.version >= 17 ? [15, 18, 20] : [30, 35, 40];
           worldGrid.clear();
           frame = emptyFrame();
@@ -1976,7 +1980,7 @@
       });
     
       startButton.addEventListener('click', async () => {
-        if (!ready || movementActive() || ending || folderBusy || !inLiveMode()) return;
+        if (!ready || !activeFolder || movementActive() || ending || folderBusy || !inLiveMode()) return;
         const mode = modeSelect.value;
         if (mode === 'line' && !supportsLine) return;
         setActiveSpeed(mode === 'line' ? 0 : preferredSpeedIndex);
