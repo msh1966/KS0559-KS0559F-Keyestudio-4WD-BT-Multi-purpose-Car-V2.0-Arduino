@@ -24,9 +24,11 @@ const uint16_t progressIntervalMs = 200;
 const uint16_t calibrationMinMs = 100, calibrationMaxMs = 4000;
 const uint8_t guardDistanceCm = 18;
 const uint8_t forwardDistanceCm = 30;
+const uint8_t autoFrontClearance[] = {30, 35, 40};
 const uint8_t diagonalDistanceCm = 19;
 const int8_t scanAngles[] = {-90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90};
 const uint8_t scanCount = sizeof(scanAngles) / sizeof(scanAngles[0]);
+const uint8_t scanCenter = scanCount / 2;
 
 enum Phase : uint8_t { IDLE, SCAN, CENTER, DRIVE, SETTLE, MANUAL, CAL_CENTER, CAL_DRIVE };
 enum StopReason : uint8_t { OPERATOR = 1, LINK_TIMEOUT, NO_CLEARANCE };
@@ -276,7 +278,7 @@ void readCommands() {
       calibrationDigits = 0;
     }
     switch (command) {
-      case 'Q': Serial.println(F("R,6")); break;
+      case 'Q': Serial.println(F("R,7")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'C': calibrationDigits = 5; requestedMs = 0; break;
       case '1': case '2': case '3':
@@ -315,7 +317,7 @@ void chooseMotion() {
   const int16_t leftNear = sectorDistance(-45, -30), rightNear = sectorDistance(30, 45);
   const bool mustTurn = avoidPending;
   avoidPending = false;
-  if (!mustTurn && (front < 0 || front >= forwardDistanceCm)
+  if (!mustTurn && (front < 0 || front >= autoFrontClearance[speedLevel])
       && (leftNear < 0 || leftNear >= diagonalDistanceCm)
       && (rightNear < 0 || rightNear >= diagonalDistanceCm)) {
     motion = 1;
@@ -348,7 +350,8 @@ void scanWhileDriving(uint32_t now) {
   lastGuard = now;
   const int8_t angle = scanAngles[scanIndex];
   const uint16_t echo = readEcho();
-  if (angle >= -45 && angle <= 45 && echo && echo < guardDistanceCm * 58) {
+  const uint8_t clearance = angle >= -15 && angle <= 15 ? autoFrontClearance[speedLevel] : guardDistanceCm;
+  if (angle >= -45 && angle <= 45 && echo && echo < clearance * 58) {
     finishDrive();
     avoidPending = true;
     reportGuard(echo, angle);
@@ -357,8 +360,10 @@ void scanWhileDriving(uint32_t now) {
   lastProgress = millis();
   reportMovement('P', lastProgress);
   reportEcho(angle, echo);
-  if (scanIndex == 0) sweepDirection = 1;
-  if (scanIndex == scanCount - 1) sweepDirection = -1;
+  // На середній і високій швидкості частіше повертаємо промінь до курсу.
+  const uint8_t edge = speedLevel == 0 ? scanCenter : 3;
+  if (scanIndex == scanCenter - edge) sweepDirection = 1;
+  if (scanIndex == scanCenter + edge) sweepDirection = -1;
   scanIndex += sweepDirection;
   pointSensor(scanAngles[scanIndex]);
 }
@@ -412,12 +417,22 @@ void loop() {
     }
     case CENTER:
       if (now - phaseSince >= servoSettleMs) {
+        if (motion == 1) {
+          // Повний огляд починається збоку. Перед пуском двигунів оновлюємо відлік прямо.
+          const uint16_t echo = readEcho();
+          ranges[scanCenter] = echo ? echo / 58 : -1;
+          reportEcho(0, echo);
+          if (echo && echo < autoFrontClearance[speedLevel] * 58) {
+            chooseMotion();
+            break;
+          }
+        }
         phase = DRIVE;
         applyMotion(motionMs);
         if (motion == 1) {
-          scanIndex = scanCount / 2;
+          scanIndex = scanCenter + 1;
           sweepDirection = 1;
-          lastGuard = driveSince - sweepStepMs;
+          pointSensor(scanAngles[scanIndex]);
         }
       }
       break;

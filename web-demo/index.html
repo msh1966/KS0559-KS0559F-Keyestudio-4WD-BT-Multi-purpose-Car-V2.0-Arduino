@@ -168,7 +168,7 @@
 
     <section class="panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.4</span></h2>
+        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.5</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -250,12 +250,16 @@
               <summary>Коефіцієнти карти</summary>
               <div class="calibration-fields">
                 <label>Уперед вручну, см/с <input id="cal-forward" type="number" value="20" min="0.1" step="any" required></label>
-                <label>Уперед в авто, см/с <input id="cal-auto-forward" type="number" value="10" min="0.1" step="any" required></label>
+                <label>Уперед в авто, см/с <input id="cal-auto-forward" type="number" value="40" min="0.1" step="any" required></label>
                 <label>Назад, см/с <input id="cal-reverse" type="number" value="20" min="0.1" step="any" required></label>
-                <label>Ліворуч, °/с <input id="cal-left" type="number" value="90" min="0.1" step="any" required></label>
-                <label>Праворуч, °/с <input id="cal-right" type="number" value="90" min="0.1" step="any" required></label>
+                <label>Ліворуч, °/с <input id="cal-left" type="number" value="225" min="0.1" step="any" required></label>
+                <label>Праворуч, °/с <input id="cal-right" type="number" value="225" min="0.1" step="any" required></label>
               </div>
             </details>
+            <div class="calibration-footer">
+              <button id="cal-folder" type="button">Обрати папку index.html</button>
+              <span id="cal-file-status" role="status">Початкові значення цієї машинки. Оберіть папку для читання й запису calibration.json.</span>
+            </div>
           </div>
         </details>
       </div>
@@ -290,6 +294,7 @@
     const maxRange = 180;
     const robotRadius = 10;
     const forwardThreshold = 30;
+    const autoFrontClearance = [30, 35, 40];
     const diagonalThreshold = 19;
     const guardDistance = 18;
     const travelStep = 14;
@@ -422,13 +427,13 @@
       return nearest;
     }
 
-    function chooseMovement(scan, recovery = null, retreatCount = 0) {
+    function chooseMovement(scan, recovery = null, retreatCount = 0, frontClearance = forwardThreshold) {
       const left = sectorDistance(scan, -90, -60);
       const leftNear = sectorDistance(scan, -45, -30);
       const front = sectorDistance(scan, -15, 15);
       const rightNear = sectorDistance(scan, 30, 45);
       const right = sectorDistance(scan, 60, 90);
-      if (!recovery && (front === null || front >= forwardThreshold)
+      if (!recovery && (front === null || front >= frontClearance)
           && (leftNear ?? diagonalThreshold) >= diagonalThreshold && (rightNear ?? diagonalThreshold) >= diagonalThreshold) {
         const distance = front === null ? travelWithoutEcho : travelStep;
         const why = front === null ? 'Прямого відлуння немає.' : `${front} см прямо.`;
@@ -447,8 +452,8 @@
       }
       const degrees = (turnLeft ? -1 : 1) * ((diagonal ?? 0) >= forwardThreshold ? 35 : 70);
       const why = recovery === 'retreat' ? 'Після відступу з’явився просвіт для повороту.'
-        : recovery === 'guard' ? 'Під час руху виявлено перешкоду ближче 18 см.'
-        : front !== null && front < forwardThreshold ? `Прямо ${front} см, поріг ${forwardThreshold} см.`
+        : recovery === 'guard' ? 'Спрацював захист від перешкод під час руху.'
+        : front !== null && front < frontClearance ? `Прямо ${front} см, поріг ${frontClearance} см.`
         : 'Один із діагональних вимірів показав близьку перешкоду.';
       return {
         kind: 'turn', degrees,
@@ -866,7 +871,7 @@
         3: 'Зупинка: проїзд і поворот заблоковані',
       };
       const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
-      const firmwareProtocol = 6;
+      const firmwareProtocol = 7;
       const serviceId = 0xffe0;
       const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
       const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
@@ -874,13 +879,22 @@
       const encoder = new TextEncoder();
       const motorModes = new Set([-90, -70, -35, -1, 1, 35, 70, 90]);
       const keyBytes = { up: 'F', down: 'V', left: 'L', right: 'R' };
-      const firmwareRelease = '3.4';
+      const firmwareRelease = '3.5';
       const fields = {
         forward: get('cal-forward'), autoForward: get('cal-auto-forward'), reverse: get('cal-reverse'),
         left: get('cal-left'), right: get('cal-right'),
       };
-      const calibrationKey = 'mashynka-motion-calibration-v3';
       const validCalibration = value => Number.isFinite(value) && value >= 0.1;
+      const sharedRates = ['left', 'right', 'reverse'];
+      const speedRates = ['forward', 'autoForward'];
+      const defaultCalibration = {
+        left: 225, right: 225, reverse: 20, speedIndex: 2,
+        speeds: [
+          { forward: 14, autoForward: 8 },
+          { forward: 17, autoForward: 9 },
+          { forward: 20, autoForward: 40 },
+        ],
+      };
       const calibrationTests = ['left', 'right', 'autoForward'].map((name, code) => ({
         name, code, target: code === 2 ? 20 : 90, unit: code === 2 ? 'см/с' : '°/с',
         button: get(`cal-test-${name}`), measured: get(`cal-measured-${name}`),
@@ -888,33 +902,21 @@
       }));
       const saveButton = get('cal-save');
       const measurementStatus = get('cal-status');
-      const speedProfiles = [
-        { forward: 14, autoForward: 8 },
-        { forward: 17, autoForward: 9 },
-        { forward: 20, autoForward: 10 },
-      ];
+      const folderButton = get('cal-folder');
+      const fileStatus = get('cal-file-status');
+      const canPickFolder = typeof window.showDirectoryPicker === 'function';
+      const settingsFilename = 'calibration.json';
+      const folderAccess = { mode: 'readwrite' };
+      const speedProfiles = defaultCalibration.speeds.map(profile => ({ ...profile }));
       const forwardSamples = speedProfiles.map(() => ({ elapsed: 0, value: '' }));
-      let speedIndex = 2;
+      let speedIndex = defaultCalibration.speedIndex;
       let calibration;
       let calibrationActive = false;
       let calibrationMessage = '';
-      try {
-        const saved = JSON.parse(window.localStorage.getItem(calibrationKey));
-        for (const name of ['left', 'right', 'reverse']) {
-          if (validCalibration(saved?.[name])) fields[name].value = saved[name];
-        }
-        for (const [index, profile] of speedProfiles.entries()) {
-          const values = saved?.speeds?.[index] ?? (index === 2 ? saved : null);
-          for (const name of Object.keys(profile)) {
-            if (validCalibration(values?.[name])) profile[name] = values[name];
-          }
-        }
-        if (Number.isInteger(saved?.speedIndex) && speedProfiles[saved.speedIndex]) speedIndex = saved.speedIndex;
-      } catch {
-        // Браузер може вимкнути сховище для локального файлу.
-      }
-      speedSelect.value = String(speedIndex + 1);
-      setSpeedFields();
+      let activeFolder = null;
+      let rememberedFolder = null;
+      let folderBusy = false;
+      let writeSettings = Promise.resolve();
       let device = null;
       let receiver = null;
       let writer = null;
@@ -952,12 +954,151 @@
         }
       }
 
-      function persistCalibration() {
-        rememberSpeed();
-        calibration = Object.fromEntries(Object.entries(fields).map(([name, input]) => [name, input.valueAsNumber]));
+      function useCalibration(settings) {
+        for (const name of sharedRates) fields[name].value = settings[name];
+        for (const [index, profile] of settings.speeds.entries()) {
+          for (const name of speedRates) speedProfiles[index][name] = profile[name];
+        }
+        speedIndex = settings.speedIndex;
+        speedSelect.value = String(speedIndex + 1);
+        setSpeedFields();
+        for (const test of calibrationTests) {
+          test.elapsed = 0;
+          test.measured.value = '';
+        }
+        for (const sample of forwardSamples) Object.assign(sample, { elapsed: 0, value: '' });
+        calibrationMessage = '';
+      }
+
+      function validSettings(settings) {
+        return settings?.version === 1 && sharedRates.every(name => validCalibration(settings[name]))
+          && Number.isInteger(settings.speedIndex) && settings.speedIndex >= 0 && settings.speedIndex < speedProfiles.length
+          && Array.isArray(settings.speeds) && settings.speeds.length === speedProfiles.length
+          && settings.speeds.every(profile => speedRates.every(name => validCalibration(profile?.[name])));
+      }
+
+      async function folderPreference(folder) {
+        const db = await new Promise((resolve, reject) => {
+          const request = window.indexedDB.open('mashynka-settings-folders', 1);
+          request.onupgradeneeded = () => request.result.createObjectStore('folders');
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = request.onblocked = () => reject(request.error);
+        });
         try {
-          window.localStorage.setItem(calibrationKey, JSON.stringify({ ...calibration, speeds: speedProfiles, speedIndex }));
-        } catch {}
+          return await new Promise((resolve, reject) => {
+            const transaction = db.transaction('folders', folder ? 'readwrite' : 'readonly');
+            const folders = transaction.objectStore('folders');
+            const key = window.location.pathname;
+            const request = folder ? folders.put(folder, key) : folders.get(key);
+            transaction.oncomplete = () => resolve(request.result);
+            transaction.onabort = () => reject(transaction.error);
+          });
+        } finally { db.close(); }
+      }
+
+      async function loadCalibrationFolder(folder) {
+        try {
+          await folder.getFileHandle('index.html');
+        } catch (error) {
+          if (error.name === 'NotFoundError' || error.name === 'TypeMismatchError') throw Error('У вибраній папці немає index.html.');
+          throw error;
+        }
+        let file;
+        try {
+          file = await folder.getFileHandle(settingsFilename);
+        } catch (error) {
+          if (error.name !== 'NotFoundError') throw error;
+        }
+        if (file) {
+          const text = await (await file.getFile()).text();
+          let settings;
+          try { settings = JSON.parse(text); } catch {}
+          if (!validSettings(settings)) throw Error('Перевірте формат calibration.json. Файл залишено без змін.');
+          useCalibration(settings);
+          fileStatus.textContent = 'Коефіцієнти завантажено з calibration.json.';
+        } else {
+          useCalibration(defaultCalibration);
+          fileStatus.textContent = 'Файла ще немає. Застосовано початкові значення цієї машинки.';
+        }
+        activeFolder = rememberedFolder = folder;
+      }
+
+      async function restoreCalibrationFolder() {
+        if (!canPickFolder || !window.indexedDB) return;
+        folderBusy = true;
+        display();
+        try {
+          rememberedFolder = await folderPreference();
+          if (!rememberedFolder) return;
+          if (await rememberedFolder.queryPermission(folderAccess) === 'granted') {
+            await loadCalibrationFolder(rememberedFolder);
+          } else {
+            fileStatus.textContent = 'Надайте доступ до папки, щоб прочитати calibration.json.';
+          }
+        } catch (error) {
+          rememberedFolder = null;
+          fileStatus.textContent = error?.message?.startsWith('Перевірте формат') ? error.message
+            : 'Оберіть папку index.html, щоб прочитати calibration.json.';
+        } finally {
+          folderBusy = false;
+          display();
+        }
+      }
+
+      async function chooseCalibrationFolder() {
+        if (!canPickFolder || folderBusy || movementActive() || ending) return;
+        folderBusy = true;
+        display();
+        try {
+          let folder = !activeFolder && rememberedFolder;
+          if (folder) {
+            if (await folder.requestPermission(folderAccess) !== 'granted') {
+              rememberedFolder = null;
+              fileStatus.textContent = 'Доступ не надано. Можна обрати папку знову.';
+              return;
+            }
+          } else {
+            folder = await window.showDirectoryPicker({ ...folderAccess, id: 'mashynka-calibration' });
+          }
+          await writeSettings;
+          await loadCalibrationFolder(folder);
+          try { await folderPreference(folder); }
+          catch { fileStatus.textContent += ' Після відкриття сторінки оберіть папку знову.'; }
+        } catch (error) {
+          if (error.name !== 'AbortError') {
+            if (!activeFolder) rememberedFolder = null;
+            fileStatus.textContent = `Не вдалося під’єднати папку. ${error.message}`;
+          }
+        } finally {
+          folderBusy = false;
+          display();
+        }
+      }
+
+      function saveCalibration() {
+        rememberSpeed();
+        if (Object.values(fields).some(input => !validCalibration(input.valueAsNumber))) return;
+        const folder = activeFolder;
+        if (!folder) {
+          fileStatus.textContent = 'Зміни діють у цьому вікні. Для запису calibration.json оберіть папку index.html.';
+          return;
+        }
+        const rates = Object.fromEntries(sharedRates.map(name => [name, fields[name].valueAsNumber]));
+        const settings = JSON.stringify({ version: 1, ...rates, speedIndex, speeds: speedProfiles }, null, 2) + '\n';
+        fileStatus.textContent = 'Записуємо calibration.json…';
+        writeSettings = writeSettings.then(async () => {
+          let writable;
+          try {
+            const file = await folder.getFileHandle(settingsFilename, { create: true });
+            writable = await file.createWritable();
+            await writable.write(settings);
+            await writable.close();
+            fileStatus.textContent = 'Збережено у calibration.json поруч з index.html.';
+          } catch {
+            if (writable) await writable.abort().catch(() => {});
+            fileStatus.textContent = 'Запис не підтверджено. Перевірте доступ до папки та повторіть зміну.';
+          }
+        });
       }
 
       const formatMeasurement = (value, decimals = 2) => value.toLocaleString('uk-UA', { maximumFractionDigits: decimals });
@@ -1084,7 +1225,8 @@
           const kind = turning ? 'turn' : code === -1 ? 'reverse' : 'advance';
           const label = code === 1 ? 'Рух уперед' : code === -1 ? 'Рух назад' : `Поворот ${code < 0 ? 'ліворуч' : 'праворуч'}`;
           const input = frame.scan.map(sample => `${90 - sample.angle}° · ${distanceLabel(sample.distance)}`).join(', ');
-          const evaluated = runMode === 'auto' && frame.scan.length === angles.length ? chooseMovement(frame.scan, recoveryPending, retreatCount) : null;
+          const evaluated = runMode === 'auto' && frame.scan.length === angles.length
+            ? chooseMovement(frame.scan, recoveryPending, retreatCount, autoFrontClearance[speedIndex]) : null;
           recoveryPending = null;
           if (runMode === 'auto' && code === -1) retreatCount += 1;
           const explained = evaluated?.kind === kind && (!turning || code === evaluated.degrees);
@@ -1134,15 +1276,17 @@
     
       function display() {
         const active = movementActive() || ending;
+        const settingsLocked = active || folderBusy;
         status.textContent = message;
         connectButton.disabled = !supported || connecting || ending;
         connectButton.textContent = ready ? 'Від’єднати Bluetooth' : 'Під’єднати Bluetooth';
-        startButton.disabled = !ready || !inLiveMode() || active || connecting;
+        startButton.disabled = !ready || !inLiveMode() || settingsLocked || connecting;
         stopButton.disabled = !ready || !active || ending;
         modeSelect.disabled = active;
-        speedSelect.disabled = active;
-        for (const input of Object.values(fields)) input.disabled = active;
-        displayCalibration(active);
+        speedSelect.disabled = settingsLocked;
+        folderButton.disabled = !canPickFolder || settingsLocked;
+        for (const input of Object.values(fields)) input.disabled = settingsLocked;
+        displayCalibration(settingsLocked);
         get('key-help').hidden = false;
         get('key-mode-help').textContent = modeSelect.value === 'auto'
           ? runMode === 'manual' ? 'Ручне перехоплення. Автоматика повертається приблизно за секунду після відпускання всіх стрілок.'
@@ -1200,8 +1344,9 @@
         }
         if (type === 'X' && fields.length === 2 && Object.hasOwn(stopReasons, cycle)) return { kind: 'end', reason: cycle };
         if (cycle < 0 || cycle > 0xffffffff) return null;
+        const clearance = Math.abs(what) <= 15 && runMode === 'auto' ? autoFrontClearance[speedIndex] : guardDistance;
         if (type === 'G' && fields.length === 4 && angles.includes(what) && Math.abs(what) <= 45
-            && value >= 116 && value < guardDistance * 58) {
+            && value >= 116 && value < clearance * 58) {
           return { kind: 'guard', cycle, angle: what, echoUs: value };
         }
         if (type === 'E' && fields.length === 4 && angles.includes(what) && value >= 0 && value <= 10440) {
@@ -1429,7 +1574,7 @@
       }
 
       async function runCalibration(test) {
-        if (!ready || movementActive() || connecting || ending || !inLiveMode() || document.hidden) return;
+        if (!ready || movementActive() || connecting || ending || folderBusy || !inLiveMode() || document.hidden) return;
         const rate = fields[test.name].valueAsNumber;
         const planned = Math.round(1000 * test.target / rate);
         const duration = planned >= 100 && planned <= 4000 ? planned : test.code === 2 ? 2000 : 1000;
@@ -1472,28 +1617,36 @@
         forwardTest.measured.value = sample.value;
         setSpeedFields();
         calibrationMessage = '';
+        saveCalibration();
         display();
       }
 
       for (const test of calibrationTests) {
         test.button.addEventListener('click', () => runCalibration(test));
-        test.measured.addEventListener('input', () => displayCalibration(movementActive() || ending));
+        test.measured.addEventListener('input', () => displayCalibration(movementActive() || ending || folderBusy));
       }
+      for (const input of Object.values(fields)) {
+        input.addEventListener('change', () => {
+          if (!movementActive() && !ending && !folderBusy && validCalibration(input.valueAsNumber)) saveCalibration();
+          display();
+        });
+      }
+      folderButton.addEventListener('click', chooseCalibrationFolder);
       saveButton.addEventListener('click', () => {
-        if (movementActive() || ending || saveButton.disabled) return;
+        if (movementActive() || ending || folderBusy || saveButton.disabled) return;
         for (const test of calibrationTests) {
           if (rateChanged(test)) fields[test.name].valueAsNumber = measuredRate(test);
         }
-        persistCalibration();
+        saveCalibration();
         calibrationMessage = 'Коефіцієнти застосовано. Можна повторити маневри для перевірки.';
         display();
       });
     
       startButton.addEventListener('click', async () => {
-        if (!ready || movementActive() || ending || !inLiveMode()) return;
+        if (!ready || movementActive() || ending || folderBusy || !inLiveMode()) return;
         const invalid = Object.values(fields).find(input => !validCalibration(input.valueAsNumber));
         if (invalid) { invalid.closest('details').open = true; invalid.reportValidity(); return; }
-        persistCalibration();
+        calibration = Object.fromEntries(Object.entries(fields).map(([name, input]) => [name, input.valueAsNumber]));
         const mode = modeSelect.value;
         const epoch = ++controlEpoch;
         starting = true;
@@ -1534,7 +1687,10 @@
       });
       window.setInterval(() => pulse(), 160);
       get('source-picker').hidden = false;
+      useCalibration(defaultCalibration);
+      if (!canPickFolder) fileStatus.textContent = 'Для запису calibration.json відкрийте локальну сторінку в Chrome або Edge.';
       switchSource();
+      void restoreCalibrationFolder();
     })();
   </script>
 </body>
