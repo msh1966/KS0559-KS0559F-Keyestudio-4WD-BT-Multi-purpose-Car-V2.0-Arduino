@@ -1,11 +1,15 @@
 #include <Arduino.h>
 #include <Servo.h>
+#ifdef __AVR__
+#include <avr/pgmspace.h>
+#endif
 
 // Штатні контакти Keyestudio KS0559 / KS0559F, Project 17.
 const uint8_t leftDir = 2, leftPwm = 5;
 const uint8_t rightDir = 4, rightPwm = 6;
 const uint8_t servoPin = A3, trigPin = 12, echoPin = 13;
 const uint8_t lineLeftPin = 11, lineMiddlePin = 7, lineRightPin = 8;
+const uint8_t matrixDataPin = A4, matrixClockPin = A5;
 
 // Початкові значення. Після вимірювань уточніть їх разом із калібруванням у вебвікні.
 const uint8_t effort = 125;
@@ -76,6 +80,79 @@ int8_t lineSweepSide = 0;
 uint32_t lineSweepStarted = 0;
 uint16_t lineSweepDuration = 0;
 
+enum MatrixImage : uint8_t { MATRIX_START, MATRIX_STOP, MATRIX_FORWARD, MATRIX_BACK, MATRIX_LEFT, MATRIX_RIGHT, MATRIX_UNSET };
+
+// Символи штатного табло з прикладу Keyestudio Project 17.
+const uint8_t matrixImages[][16]
+#ifdef __AVR__
+  PROGMEM
+#endif
+  = {
+    {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01},
+    {0x2E, 0x2A, 0x3A, 0x00, 0x02, 0x3E, 0x02, 0x00, 0x3E, 0x22, 0x3E, 0x00, 0x3E, 0x0A, 0x0E, 0x00},
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x24, 0x12, 0x09, 0x12, 0x24},
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x24, 0x48, 0x90, 0x48, 0x24},
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x44, 0x28, 0x10, 0x44, 0x28, 0x10, 0x44, 0x28, 0x10},
+    {0x00, 0x10, 0x28, 0x44, 0x10, 0x28, 0x44, 0x10, 0x28, 0x44},
+  };
+MatrixImage matrixRequested = MATRIX_START, matrixShown = MATRIX_UNSET;
+
+void matrixStart() {
+  digitalWrite(matrixDataPin, HIGH);
+  digitalWrite(matrixClockPin, HIGH);
+  delayMicroseconds(3);
+  digitalWrite(matrixDataPin, LOW);
+  delayMicroseconds(3);
+  digitalWrite(matrixClockPin, LOW);
+}
+
+void matrixSend(uint8_t value) {
+  for (uint8_t bit = 0; bit < 8; ++bit) {
+    digitalWrite(matrixDataPin, value & 1 ? HIGH : LOW);
+    delayMicroseconds(3);
+    digitalWrite(matrixClockPin, HIGH);
+    delayMicroseconds(3);
+    digitalWrite(matrixClockPin, LOW);
+    value >>= 1;
+  }
+}
+
+void matrixEnd() {
+  digitalWrite(matrixDataPin, LOW);
+  delayMicroseconds(3);
+  digitalWrite(matrixClockPin, HIGH);
+  delayMicroseconds(3);
+  digitalWrite(matrixDataPin, HIGH);
+  delayMicroseconds(3);
+}
+
+void refreshMatrix() {
+  if (matrixShown == matrixRequested) return;
+  matrixStart();
+  matrixSend(0xC0);
+  for (uint8_t column = 0; column < 16; ++column) {
+    const uint8_t* data = &matrixImages[matrixRequested][column];
+#ifdef __AVR__
+    matrixSend(pgm_read_byte(data));
+#else
+    matrixSend(*data);
+#endif
+  }
+  matrixEnd();
+  matrixStart();
+  matrixSend(0x8A);
+  matrixEnd();
+  matrixShown = matrixRequested;
+}
+
+void indicateDrive(int16_t left, int16_t right) {
+  if (left < right) matrixRequested = MATRIX_LEFT;
+  else if (left > right) matrixRequested = MATRIX_RIGHT;
+  else if (left > 0) matrixRequested = MATRIX_FORWARD;
+  else if (left < 0) matrixRequested = MATRIX_BACK;
+  else matrixRequested = MATRIX_STOP;
+}
+
 void printEvent(char type, uint32_t now) {
   Serial.print(type);
   Serial.print(',');
@@ -96,6 +173,7 @@ void setDrive(int8_t code, uint8_t power) {
   }
   motor(leftDir, leftPwm, left, power);
   motor(rightDir, rightPwm, right, power);
+  indicateDrive(left, right);
 }
 
 void pointSensor(int8_t relativeAngle) {
@@ -310,6 +388,7 @@ void setLineDrive(int16_t left, int16_t right) {
   if (right != lineRight) motor(rightDir, rightPwm, (right > 0) - (right < 0), right < 0 ? -right : right);
   lineLeft = left;
   lineRight = right;
+  indicateDrive(left, right);
 }
 
 void reportLine(uint32_t now, uint8_t mask) {
@@ -571,9 +650,13 @@ void setup() {
   scanner.attach(servoPin, 544, 2400);
   pointSensor(0);
   Serial.begin(9600);
+  pinMode(matrixClockPin, OUTPUT);
+  pinMode(matrixDataPin, OUTPUT);
+  matrixRequested = MATRIX_START;
+  refreshMatrix();
 }
 
-void loop() {
+void runController() {
   readCommands();
   const uint32_t now = millis();
   if (phase == IDLE) return;
@@ -669,4 +752,9 @@ void loop() {
     lastProgress = progressNow;
     reportMovement('P', progressNow);
   }
+}
+
+void loop() {
+  runController();
+  refreshMatrix();
 }
