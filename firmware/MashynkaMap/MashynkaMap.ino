@@ -5,6 +5,7 @@
 const uint8_t leftDir = 2, leftPwm = 5;
 const uint8_t rightDir = 4, rightPwm = 6;
 const uint8_t servoPin = A3, trigPin = 12, echoPin = 13;
+const uint8_t lineLeftPin = 11, lineMiddlePin = 7, lineRightPin = 8;
 
 // Початкові значення. Після вимірювань уточніть їх разом із калібруванням у вебвікні.
 const uint8_t effort = 125;
@@ -30,8 +31,8 @@ const int8_t scanAngles[] = {-90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75
 const uint8_t scanCount = sizeof(scanAngles) / sizeof(scanAngles[0]);
 const uint8_t scanCenter = scanCount / 2;
 
-enum Phase : uint8_t { IDLE, SCAN, CENTER, DRIVE, SETTLE, MANUAL, CAL_CENTER, CAL_DRIVE };
-enum StopReason : uint8_t { OPERATOR = 1, LINK_TIMEOUT, NO_CLEARANCE };
+enum Phase : uint8_t { IDLE, SCAN, CENTER, DRIVE, SETTLE, MANUAL, CAL_CENTER, CAL_DRIVE, TRACK };
+enum StopReason : uint8_t { OPERATOR = 1, LINK_TIMEOUT, NO_CLEARANCE, LINE_LOST, LINE_OBSTACLE };
 const uint8_t calibrationBlocked = 4;
 
 Servo scanner;
@@ -54,6 +55,9 @@ bool overrideReleased = false;
 bool manualForwardBlocked = false;
 uint8_t calibrationTest = 0, calibrationDigits = 0, requestedTest = 0;
 uint16_t requestedMs = 0;
+uint32_t lastLineSeen = 0;
+uint16_t lineEcho = 0;
+int16_t lineLeft = 0, lineRight = 0;
 
 void printEvent(char type, uint32_t now) {
   Serial.print(type);
@@ -139,6 +143,7 @@ void stopRun(StopReason reason) {
   phase = IDLE;
   heartbeatSeen = false;
   temporaryManual = false;
+  lineLeft = lineRight = 0;
   pointSensor(0);
   printEvent('X', millis());
   Serial.print(','); Serial.println(reason);
@@ -203,7 +208,7 @@ void reportMode(bool manual) {
 
 void manualCommand(int8_t code) {
   const uint32_t now = millis();
-  if (phase == IDLE || calibrating() || now - lastHeartbeat >= heartbeatLimitMs) return;
+  if (phase == IDLE || phase == TRACK || calibrating() || now - lastHeartbeat >= heartbeatLimitMs) return;
   if (phase != MANUAL) {
     if (code == 0) return;
     if (phase == DRIVE) finishDrive();
@@ -264,6 +269,68 @@ bool calibrationObstacle() {
   return echo && echo < guardDistanceCm * 58;
 }
 
+void beginTracking() {
+  phase = TRACK;
+  pointSensor(0);
+  phaseSince = lastGuard = lastLineSeen = lastProgress = millis();
+  lineEcho = 0;
+  printEvent('B', phaseSince);
+  Serial.println(F(",2"));
+}
+
+void setLineDrive(int16_t left, int16_t right) {
+  if (left != lineLeft) motor(leftDir, leftPwm, (left > 0) - (left < 0), left < 0 ? -left : left);
+  if (right != lineRight) motor(rightDir, rightPwm, (right > 0) - (right < 0), right < 0 ? -right : right);
+  lineLeft = left;
+  lineRight = right;
+}
+
+void reportLine(uint32_t now, uint8_t mask) {
+  printEvent('Y', now);
+  Serial.print(','); Serial.print(mask);
+  Serial.print(','); Serial.print(lineLeft);
+  Serial.print(','); Serial.print(lineRight);
+  Serial.print(','); Serial.println(lineEcho);
+}
+
+void trackLine(uint32_t now) {
+  if (now - phaseSince < servoSettleMs) return;
+  const bool left = digitalRead(lineLeftPin) == HIGH;
+  const bool middle = digitalRead(lineMiddlePin) == HIGH;
+  const bool right = digitalRead(lineRightPin) == HIGH;
+  const uint8_t mask = (left ? 4 : 0) | (middle ? 2 : 0) | (right ? 1 : 0);
+  const bool found = middle || left != right;
+  if (!found) setLineDrive(0, 0);
+
+  if (lastGuard == phaseSince || now - lastGuard >= 83) {
+    lastGuard = now;
+    lineEcho = readEcho();
+    if (lineEcho && lineEcho < autoFrontClearance[speedLevel] * 58) {
+      setLineDrive(0, 0);
+      reportLine(millis(), mask);
+      stopRun(LINE_OBSTACLE);
+      return;
+    }
+  }
+
+  if (found) {
+    lastLineSeen = now;
+    const int16_t outer = forwardPower(true);
+    const int16_t inner = middle ? outer - 35 : -outer;
+    if (left != right) setLineDrive(left ? inner : outer, right ? inner : outer);
+    else setLineDrive(outer, outer);
+  } else if (now - lastLineSeen >= 200) {
+    reportLine(millis(), mask);
+    stopRun(LINE_LOST);
+    return;
+  }
+
+  if (now - lastProgress >= 160) {
+    lastProgress = now;
+    reportLine(millis(), mask);
+  }
+}
+
 void readCommands() {
   // Обмеження не дає потоку UART затримати перевірку зупинки.
   for (uint8_t count = 0; count < 16 && Serial.available(); ++count) {
@@ -278,7 +345,7 @@ void readCommands() {
       calibrationDigits = 0;
     }
     switch (command) {
-      case 'Q': Serial.println(F("R,7")); break;
+      case 'Q': Serial.println(F("R,8")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'C': calibrationDigits = 5; requestedMs = 0; break;
       case '1': case '2': case '3':
@@ -286,6 +353,7 @@ void readCommands() {
         break;
       case 'B': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(false); break;
       case 'J': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(true); break;
+      case 'T': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) beginTracking(); break;
       case 'F': manualCommand(1); break;
       case 'V': manualCommand(-1); break;
       case 'L': manualCommand(-90); break;
@@ -389,6 +457,7 @@ void setup() {
   pinMode(trigPin, OUTPUT);
   digitalWrite(trigPin, LOW);
   pinMode(echoPin, INPUT);
+  pinMode(lineLeftPin, INPUT); pinMode(lineMiddlePin, INPUT); pinMode(lineRightPin, INPUT);
   scanner.attach(servoPin, 544, 2400);
   pointSensor(0);
   Serial.begin(9600);
@@ -475,6 +544,9 @@ void loop() {
         lastGuard = now;
         if (calibrationObstacle()) finishCalibration(calibrationBlocked);
       }
+      break;
+    case TRACK:
+      trackLine(now);
       break;
     case IDLE: break;
   }

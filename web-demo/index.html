@@ -48,6 +48,12 @@
     .map-area { display: grid; grid-template-columns: minmax(0, 1fr) 242px; border-block: 1px solid var(--border); }
     .plot { min-width: 0; background: #0a162b; }
     canvas { display: block; width: 100%; height: clamp(320px, 31vw, 386px); }
+    .line-plot { display: grid; place-content: center; gap: 12px; height: 100%; min-height: 155px; padding: 16px; text-align: center; }
+    .line-plot p { margin: 0; color: var(--muted); }
+    .line-pads { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(6px, 2vw, 20px); margin: 0; }
+    .line-pads > div { display: grid; gap: 4px; min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); }
+    .line-pads > div.current { color: var(--cyan); border-color: var(--cyan); background: #173b50; }
+    .line-pads dd { margin: 0; font-size: clamp(1.35rem, 4vh, 2.6rem); font-weight: 700; }
     .scan { padding: 17px 16px; border-left: 1px solid var(--border); background: #101e36; }
     .scan h3 { margin: 0 0 5px; font-size: 1rem; }
     #phase { margin-bottom: 12px; color: var(--cyan); font-size: .9rem; min-height: 2.6em; }
@@ -194,12 +200,12 @@
   </header>
 
   <main class="wrap">
-    <h1>Як машинка будує карту?</h1>
+    <h1 id="demo-title">Як машинка будує карту?</h1>
     <p class="intro">Запусти заїзд або проходь його по кроках. Подивись, як відлуння ультразвуку з різних місць збираються в одну карту.</p>
 
     <section class="panel" id="map-panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.6.1</span></h2>
+        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.7</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -215,6 +221,14 @@
         <div class="plot">
           <canvas id="map" role="img" aria-describedby="map-description">Карта відбиттів ультразвукового датчика і траєкторія машинки.</canvas>
           <p class="sr-only" id="map-description">Клітинки карти оновлюються під час заїзду.</p>
+          <div class="line-plot" id="line-plot" hidden>
+            <dl class="line-pads" aria-label="Три датчики під машинкою">
+              <div id="line-pad-4"><dt>Лівий</dt><dd id="line-value-4">—</dd></div>
+              <div id="line-pad-2"><dt>Середній</dt><dd id="line-value-2">—</dd></div>
+              <div id="line-pad-1"><dt>Правий</dt><dd id="line-value-1">—</dd></div>
+            </dl>
+            <p>1 — чорна лінія · 0 — світла поверхня</p>
+          </div>
         </div>
         <aside class="scan" aria-labelledby="scan-title">
           <h3 id="scan-title">Поточне сканування</h3>
@@ -222,9 +236,10 @@
           <dl class="rays" id="rays" aria-label="Кут серво й відстань"></dl>
           <small id="coverage">Обстежено 0% клітинок</small>
           <small id="heading" hidden></small>
+          <small id="line-distance" hidden></small>
         </aside>
       </div>
-      <div class="legend" aria-label="Умовні позначення карти">
+      <div class="legend" id="map-legend" aria-label="Умовні позначення карти">
         <span><i class="key" aria-hidden="true"></i> Невідомо</span>
         <span><i class="key free" aria-hidden="true"></i> Імовірно вільно</span>
         <span><i class="key hit" aria-hidden="true"></i> Імовірна перешкода</span>
@@ -242,7 +257,7 @@
       </div>
       <div class="transport" id="live-controls" aria-label="Керування реальною машинкою" hidden>
         <button id="live-connect" type="button">Під’єднати Bluetooth</button>
-        <label>Режим <select id="live-mode"><option value="auto">Авто</option><option value="manual">Ручний</option></select></label>
+        <label>Режим <select id="live-mode"><option value="auto">Авто</option><option value="manual">Ручний</option><option id="line-mode-option" value="line" disabled>По лінії</option></select></label>
         <label>Швидкість уперед <select id="live-speed">
           <option value="1">Низька</option>
           <option value="2">Середня</option>
@@ -251,6 +266,7 @@
         <button id="live-start" type="button" disabled>Запустити</button>
         <button id="live-stop" type="button" disabled>Стоп</button>
         <span class="link-state" id="live-status" role="status">Bluetooth від’єднано</span>
+        <p class="key-help" id="line-help" hidden>Поставте середній датчик над чорною лінією на світлій поверхні. Для першого заїзду виберіть низьку швидкість.</p>
         <p class="key-help" id="key-help" hidden><kbd>↑</kbd> уперед <kbd>↓</kbd> назад <kbd>←</kbd> ліворуч <kbd>→</kbd> праворуч. <span id="key-mode-help">Відпустіть стрілку, щоб зупинити колеса.</span></p>
         <details class="calibration">
           <summary>Калібрування траєкторії</summary>
@@ -607,7 +623,7 @@
     let timer = null;
 
     function drawMap(frame) {
-      if (!context || !canvas.clientWidth || !canvas.clientHeight) return;
+      if (frame.line || !context || !canvas.clientWidth || !canvas.clientHeight) return;
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
       const gridColumns = frame.grid.length / rows;
@@ -730,6 +746,20 @@
 
     function render() {
       const frame = frames[index];
+      const onLine = Boolean(frame.line);
+      canvas.hidden = get('rays').hidden = get('coverage').hidden = get('map-legend').hidden = onLine;
+      get('line-plot').hidden = get('line-distance').hidden = !onLine;
+      get('scene-title').textContent = onLine ? 'Датчики під машинкою' : 'Карта, яку будує машинка';
+      get('demo-title').textContent = onLine ? 'Як машинка тримається лінії?' : 'Як машинка будує карту?';
+      get('scan-title').textContent = onLine ? 'Рух по лінії' : 'Поточне сканування';
+      if (onLine) {
+        for (const bit of [4, 2, 1]) {
+          const detects = Boolean(frame.line.mask & bit);
+          get(`line-pad-${bit}`).classList.toggle('current', detects);
+          get(`line-value-${bit}`).textContent = frame.line.mask === null ? '—' : Number(detects);
+        }
+        get('line-distance').textContent = `Дальномір попереду · ${distanceLabel(frame.line.distance)}`;
+      }
       timeline.max = frames.length - 1;
       timeline.value = index;
       timeline.setAttribute('aria-valuetext', `${index} із ${frames.length - 1}`);
@@ -746,11 +776,11 @@
         ? `Обстежено ${Math.round(100 * mapped / frame.grid.length)}% клітинок`
         : `Клітинок у карті: ${frame.mappedCells} · у вікні: ${mapped}`;
       const heading = get('heading');
-      heading.hidden = frame.mappedCells === undefined;
+      heading.hidden = onLine || frame.mappedCells === undefined;
       heading.textContent = `Оцінка курсу від старту · ${(Math.round(frame.pose.heading) + 360) % 360}°`;
       get('map-description').textContent = `${frame.phase}. Обстежено ${mapped} клітинок. Положення відносно країв карти ${Math.round(frame.pose.x)} на ${Math.round(frame.pose.y)} сантиметрів.`;
       const latest = frame.current ?? frame.scan.at(-1);
-      get('echo').textContent = latest === undefined
+      get('echo').textContent = onLine ? `Дальномір попереду · ${distanceLabel(frame.line.distance)}` : latest === undefined
         ? 'Очікування сигналу ECHO'
         : `Останній вимір · серво ${90 - latest.angle}° · ECHO ${latest.echoUs === null ? 'відсутнє' : `${latest.echoUs} мкс`}`;
       get('drive-status').textContent = frame.phase === 'Керування перервано' && frame.drive
@@ -761,13 +791,15 @@
         const preview = presenting && command.scan.length > 3
           ? [0, -45, 45].map(angle => command.scan.find(sample => sample.angle === angle)).filter(Boolean)
           : command.scan;
-        const readings = preview.map(sample => `<span><b>${90 - sample.angle}°</b> · ${markupText(distanceLabel(sample.distance))}</span>`).join('');
-        const allReadings = command.scan.map(sample => `${90 - sample.angle}° · ${distanceLabel(sample.distance)}`).join(', ');
+        const lineReading = Number.isInteger(command.lineMask)
+          ? `Лівий ${Number(Boolean(command.lineMask & 4))} · середній ${Number(Boolean(command.lineMask & 2))} · правий ${Number(Boolean(command.lineMask & 1))}` : '';
+        const readings = lineReading || preview.map(sample => `<span><b>${90 - sample.angle}°</b> · ${markupText(distanceLabel(sample.distance))}</span>`).join('');
+        const allReadings = lineReading || command.scan.map(sample => `${90 - sample.angle}° · ${distanceLabel(sample.distance)}`).join(', ');
         const timing = Number.isFinite(command.duration) && command.duration ? ` · ${command.duration.toFixed(3).replace('.', ',')} с` : '';
         const mappedTurn = command.mappedTurn === undefined ? '' : `На карті · ${command.mappedTurn.toFixed(1).replace('.', ',')}°`;
         const details = presenting && mappedTurn ? `${mappedTurn} · ${command.reason}` : command.reason;
         const extra = !presenting && mappedTurn ? `<small>${markupText(mappedTurn)}</small>` : '';
-        return `<tr><td>${markupText(command.cycle || 'Ручний')}</td><td><div class="range-values" title="${markupTitle(allReadings)}">${readings || '—'}</div></td><td class="decision" title="${markupTitle(details)}"><strong>${markupText(command.label)}${timing}</strong>${extra}<small>${markupText(details)}</small></td><td class="motor">${motorMarkup(command.left, 'D2', 'D5', command.effort)}</td><td class="motor">${motorMarkup(command.right, 'D4', 'D6', command.effort)}</td></tr>`;
+        return `<tr><td>${markupText(command.cycle || 'Ручний')}</td><td><div class="range-values" title="${markupTitle(allReadings)}">${readings || '—'}</div></td><td class="decision" title="${markupTitle(details)}"><strong>${markupText(command.label)}${timing}</strong>${extra}<small>${markupText(details)}</small></td><td class="motor">${motorMarkup(command.left, 'D2', 'D5', command.leftEffort ?? command.effort)}</td><td class="motor">${motorMarkup(command.right, 'D4', 'D6', command.rightEffort ?? command.effort)}</td></tr>`;
       }).join('') : '<tr><td colspan="5">Очікування команди на рух.</td></tr>';
       drawMap(frame);
       publishDisplay(frame);
@@ -938,6 +970,7 @@
     
       const picker = get('data-source');
       const modeSelect = get('live-mode');
+      const lineOption = get('line-mode-option');
       const speedSelect = get('live-speed');
       const connectButton = get('live-connect');
       const startButton = get('live-start');
@@ -947,9 +980,11 @@
       const stopReasons = {
         1: 'Зупинка оператором', 2: 'Зупинка: втрачено зв’язок із комп’ютером',
         3: 'Зупинка: проїзд і поворот заблоковані',
+        4: 'Зупинка: лінію втрачено', 5: 'Зупинка: попереду перешкода',
       };
       const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
-      const firmwareProtocol = 7;
+      const firmwareProtocol = 8;
+      const legacyFirmwareProtocol = 7;
       const serviceId = 0xffe0;
       const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
       const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
@@ -957,7 +992,8 @@
       const encoder = new TextEncoder();
       const motorModes = new Set([-90, -70, -35, -1, 1, 35, 70, 90]);
       const keyBytes = { up: 'F', down: 'V', left: 'L', right: 'R' };
-      const firmwareRelease = '3.5';
+      const firmwareRelease = '3.7';
+      const startModes = { auto: ['B', 0], manual: ['J', 1], line: ['T', 2] };
       const fields = {
         forward: get('cal-forward'), autoForward: get('cal-auto-forward'), reverse: get('cal-reverse'),
         left: get('cal-left'), right: get('cal-right'),
@@ -1000,6 +1036,7 @@
       let receiver = null;
       let writer = null;
       let ready = false;
+      let supportsLine = false;
       const pulseIntervalMs = 160;
       let lastPulse = -Infinity;
       let connecting = false;
@@ -1262,6 +1299,25 @@
         }
         return { ...origin, heading: (origin.heading + turnDegrees(motion, seconds)) % 360 };
       }
+
+      function applyLine(event) {
+        const { left, right, mask, echoUs } = event;
+        const distance = echoUs ? Math.floor(echoUs / 58) : null;
+        frame.line = { mask, distance };
+        const moving = Boolean(left || right);
+        const label = !moving ? 'Привід зупинено' : left < right ? 'Корекція ліворуч'
+          : right < left ? 'Корекція праворуч' : 'Рух прямо';
+        const reason = moving ? 'Керування за нижніми датчиками.' : 'Очікуємо підтвердження лінії або зупинку заїзду.';
+        frame.phase = label;
+        frame.drive = moving ? { kind: 'line' } : null;
+        const last = frame.commands[0];
+        if (last?.lineMask !== mask || last?.label !== label
+            || last?.leftEffort !== Math.abs(left) || last?.rightEffort !== Math.abs(right)) {
+          const direction = value => value < 0 ? 'back' : value > 0 ? 'forward' : 'stop';
+          log({ cycle: 'Лінія', scan: [], lineMask: mask, label, reason, left: direction(left), right: direction(right),
+                leftEffort: Math.abs(left), rightEffort: Math.abs(right) });
+        }
+      }
     
       function applyEvent(event) {
         if (event.kind === 'begin') {
@@ -1270,8 +1326,10 @@
           scanCycle = null;
           recoveryPending = null;
           retreatCount = 0;
-          runMode = event.mode === 1 ? 'manual' : 'auto';
-          frame.phase = runMode === 'auto' ? 'Авто · сканування на місці' : 'Ручний · очікування клавіші';
+          runMode = event.mode === 2 ? 'line' : event.mode === 1 ? 'manual' : 'auto';
+          if (runMode === 'line') frame.line = { mask: null, distance: undefined };
+          frame.phase = runMode === 'line' ? 'Очікування сигналів датчиків'
+            : runMode === 'auto' ? 'Авто · сканування на місці' : 'Ручний · очікування клавіші';
           return;
         }
         if (event.kind === 'end') {
@@ -1285,12 +1343,17 @@
             frame.phase = label;
             const reason = event.reason === 3 && retreatCount >= maxRetreats
               ? 'Після трьох відступів обидва боки заблоковані.' : 'На обидва борти подано команду зупинки.';
-            log({ cycle: scanCycle, scan: [...frame.scan], kind: 'stop', label, reason, left: 'stop', right: 'stop' });
+            log({ cycle: runMode === 'line' ? 'Лінія' : scanCycle, scan: [...frame.scan], lineMask: frame.line?.mask,
+                  kind: 'stop', label, reason, left: 'stop', right: 'stop' });
           }
           runMode = null;
           return;
         }
         if (runMode === null) return;
+        if (runMode === 'line') {
+          if (event.kind === 'line') applyLine(event);
+          return;
+        }
         if (event.kind === 'mode') {
           runMode = event.mode === 1 ? 'manual' : 'auto';
           scanCycle = null;
@@ -1394,17 +1457,19 @@
         startButton.disabled = !ready || !inLiveMode() || settingsLocked || connecting;
         stopButton.disabled = !ready || !active || ending;
         modeSelect.disabled = active;
+        lineOption.disabled = !supportsLine;
         speedSelect.disabled = settingsLocked;
         folderButton.disabled = !canPickFolder || settingsLocked;
         for (const input of Object.values(fields)) input.disabled = settingsLocked;
         displayCalibration(settingsLocked);
-        get('key-help').hidden = false;
+        get('key-help').hidden = modeSelect.value === 'line';
+        get('line-help').hidden = modeSelect.value !== 'line';
         get('key-mode-help').textContent = modeSelect.value === 'auto'
           ? runMode === 'manual' ? 'Ручне перехоплення. Автоматика повертається приблизно за секунду після відпускання всіх стрілок.'
             : 'Під час автозаїзду стрілки тимчасово перехоплюють керування.'
           : 'Відпустіть стрілку, щоб зупинити колеса.';
         if (inLiveMode()) {
-          followMap(frame, worldGrid);
+          if (!frame.line) followMap(frame, worldGrid);
           frames = [frame];
           index = 0;
           render();
@@ -1416,6 +1481,8 @@
         const linked = device;
         controlEpoch += 1;
         maintaining = connecting = starting = ending = ready = holdBusy = repeatHold = false;
+        supportsLine = false;
+        if (modeSelect.value === 'line') modeSelect.value = 'auto';
         if (calibrationActive) calibrationMessage = 'Маневр перервано. Після під’єднання повторіть вимір.';
         calibrationActive = false;
         releaseAllKeys();
@@ -1450,8 +1517,13 @@
             && what >= 0 && what <= 5000 && [0, 1, 2, 4].includes(value)) {
           return { kind: 'calibration', test: cycle, elapsed: what, result: value };
         }
-        if ((type === 'B' || type === 'T') && fields.length === 2 && (cycle === 0 || cycle === 1)) {
+        if ((type === 'B' || type === 'T') && fields.length === 2 && (cycle === 0 || cycle === 1 || (type === 'B' && cycle === 2))) {
           return { kind: type === 'B' ? 'begin' : 'mode', mode: cycle };
+        }
+        if (type === 'Y' && fields.length === 5 && cycle >= 0 && cycle <= 7
+            && Math.abs(what) <= 255 && Math.abs(value) <= 255
+            && (duration === 0 || (duration >= 116 && duration <= 10440))) {
+          return { kind: 'line', mask: cycle, left: what, right: value, echoUs: duration };
         }
         if (type === 'X' && fields.length === 2 && Object.hasOwn(stopReasons, cycle)) return { kind: 'end', reason: cycle };
         if (cycle < 0 || cycle > 0xffffffff) return null;
@@ -1595,15 +1667,16 @@
             }
           }
           if (!hello) throw Error(`DX‑BT24 знайдено. Перевірте, чи завантажено скетч MashynkaMap.ino з комплекту ${firmwareRelease}.`);
-          if (hello.version !== firmwareProtocol) {
+          if (hello.version !== firmwareProtocol && hello.version !== legacyFirmwareProtocol) {
             throw Error(`Версія протоколу прошивки — ${hello.version}. Завантажте MashynkaMap.ino з комплекту ${firmwareRelease}.`);
           }
           await exchange(() => write('S'), record => record.kind === 'end');
           if (epoch !== controlEpoch) return;
           ready = true;
+          supportsLine = hello.version === firmwareProtocol;
           worldGrid.clear();
           frame = emptyFrame();
-          message = `Під’єднано · ${device.name || 'DX‑BT24'} · прошивка ${firmwareRelease}`;
+          message = `Під’єднано · ${device.name || 'DX‑BT24'} · прошивка ${supportsLine ? firmwareRelease : '3.5'}`;
         } catch (error) {
           if (epoch === controlEpoch) closeLink(!selected && error.name === 'NotFoundError' ? 'Вибір модуля скасовано.' : error.message);
         } finally {
@@ -1673,7 +1746,7 @@
       }
     
       function newKey(event) {
-        if (!Object.hasOwn(keys, event.key) || runMode === null || !inLiveMode() || !maintaining) return;
+        if (!Object.hasOwn(keys, event.key) || runMode === null || runMode === 'line' || !inLiveMode() || !maintaining) return;
         if (event.target.matches?.('input, select, textarea, [contenteditable]')) return;
         event.preventDefault();
         if (event.repeat) return;
@@ -1766,16 +1839,20 @@
     
       startButton.addEventListener('click', async () => {
         if (!ready || movementActive() || ending || folderBusy || !inLiveMode()) return;
-        const invalid = Object.values(fields).find(input => !validCalibration(input.valueAsNumber));
-        if (invalid) { invalid.closest('details').open = true; invalid.reportValidity(); return; }
-        calibration = Object.fromEntries(Object.entries(fields).map(([name, input]) => [name, input.valueAsNumber]));
         const mode = modeSelect.value;
+        if (mode === 'line' && !supportsLine) return;
+        if (mode !== 'line') {
+          const invalid = Object.values(fields).find(input => !validCalibration(input.valueAsNumber));
+          if (invalid) { invalid.closest('details').open = true; invalid.reportValidity(); return; }
+          calibration = Object.fromEntries(Object.entries(fields).map(([name, input]) => [name, input.valueAsNumber]));
+        }
+        const [command, modeCode] = startModes[mode];
         const epoch = ++controlEpoch;
         starting = true;
         display();
         try {
-          await exchange(() => queued(`H${speedSelect.value}${mode === 'manual' ? 'J' : 'B'}`, epoch),
-                         record => record.kind === 'begin' && record.mode === Number(mode === 'manual'));
+          await exchange(() => queued(`H${speedSelect.value}${command}`, epoch),
+                         record => record.kind === 'begin' && record.mode === modeCode);
           if (epoch === controlEpoch && inLiveMode()) {
             maintaining = true;
             startButton.blur();
