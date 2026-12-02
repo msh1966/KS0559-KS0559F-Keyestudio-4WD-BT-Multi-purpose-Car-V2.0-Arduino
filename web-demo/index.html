@@ -312,6 +312,7 @@
                 <label>Ліворуч, °/с <input id="cal-left" type="number" value="225" min="0.1" step="any" required></label>
                 <label>Праворуч, °/с <input id="cal-right" type="number" value="225" min="0.1" step="any" required></label>
                 <label>Між серединами лівої та правої шин, см <input id="cal-line-track" type="number" value="14" min="1" step="any" required title="Ширина колії машинки для розрахунку траєкторії"></label>
+                <label>Множник кута дуги по лінії <input id="cal-line-arc-scale" type="number" value="0.45" min="0.1" step="any" required title="Змінює лише кут дуги на карті руху по лінії"></label>
               </div>
             </details>
             <div class="calibration-footer">
@@ -1009,13 +1010,14 @@
       const fields = {
         forward: get('cal-forward'), autoForward: get('cal-auto-forward'), reverse: get('cal-reverse'),
         left: get('cal-left'), right: get('cal-right'), lineTrack: get('cal-line-track'),
+        lineArcScale: get('cal-line-arc-scale'),
       };
       const validCalibration = value => Number.isFinite(value) && value >= 0.1;
-      const sharedCalibration = ['left', 'right', 'reverse', 'lineTrack'];
+      const sharedCalibration = ['left', 'right', 'reverse', 'lineTrack', 'lineArcScale'];
       const speedRates = ['forward', 'autoForward'];
       const speedKeys = ['low', 'medium', 'high'];
       const defaultCalibration = {
-        left: 225, right: 225, reverse: 20, lineTrack: 14, speedIndex: 2,
+        left: 225, right: 225, reverse: 20, lineTrack: 14, lineArcScale: 0.45, speedIndex: 2,
         speeds: [
           { forward: 14, autoForward: 8 },
           { forward: 17, autoForward: 9 },
@@ -1121,7 +1123,7 @@
       function parseSettings(text) {
         const file = JSON.parse(text);
         if (![1, 2].includes(file?.version)) return null;
-        const settings = { lineTrack: defaultCalibration.lineTrack, ...file };
+        const settings = { lineTrack: defaultCalibration.lineTrack, lineArcScale: defaultCalibration.lineArcScale, ...file };
         if (!sharedCalibration.every(name => validCalibration(settings[name])) || settings.lineTrack < 1) return null;
         const speeds = file.version === 1 ? file.speeds : speedKeys.map(key => file.speeds?.[key]);
         const speedIndex = file.version === 1 ? file.speedIndex : speedKeys.indexOf(file.activeSpeed);
@@ -1342,7 +1344,7 @@
           const leftSpeed = boardSpeed(left);
           const rightSpeed = boardSpeed(right);
           distance = (leftSpeed + rightSpeed) * seconds / 2;
-          angle = (leftSpeed - rightSpeed) * seconds * 180 / (calibration.lineTrack * Math.PI);
+          angle = (leftSpeed - rightSpeed) * seconds * 180 * calibration.lineArcScale / (calibration.lineTrack * Math.PI);
         } else {
           const reversing = left < 0 && right < 0;
           const speed = reversing ? calibration.reverse : calibration.autoForward;
