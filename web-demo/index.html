@@ -206,7 +206,7 @@
 
     <section class="panel" id="map-panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8.7</span></h2>
+        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8.8</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -324,6 +324,7 @@
         <div class="telemetry-status">
           <p id="drive-status">Привід зупинено</p>
           <p id="echo">Очікування першого сигналу ECHO</p>
+          <button id="line-log-download" type="button" hidden>Зберегти журнал датчиків CSV</button>
         </div>
       </header>
       <div class="table-wrap" role="region" aria-label="Останні рішення Arduino і команди колесам" tabindex="0">
@@ -348,7 +349,6 @@
     const maxRange = 180;
     const robotRadius = 10;
     const forwardThreshold = 30;
-    const autoFrontClearance = [30, 35, 40];
     const diagonalThreshold = 19;
     const guardDistance = 18;
     const travelStep = 14;
@@ -979,6 +979,7 @@
       const connectButton = get('live-connect');
       const startButton = get('live-start');
       const stopButton = get('live-stop');
+      const lineLogButton = get('line-log-download');
       const status = get('live-status');
       const keys = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
       const stopReasons = {
@@ -987,8 +988,8 @@
         4: 'Зупинка: лінію втрачено',
       };
       const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
-      const firmwareProtocol = 16;
-      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8', 10: '3.8.1', 11: '3.8.2', 12: '3.8.3', 13: '3.8.4', 14: '3.8.5', 15: '3.8.6', 16: '3.8.7' };
+      const firmwareProtocol = 17;
+      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8', 10: '3.8.1', 11: '3.8.2', 12: '3.8.3', 13: '3.8.4', 14: '3.8.5', 15: '3.8.6', 16: '3.8.7', 17: '3.8.8' };
       const serviceId = 0xffe0;
       const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
       const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
@@ -1047,6 +1048,10 @@
       let supportsLineTiming = false;
       let supportsLinePacing = false;
       let supportsForwardLineSteering = false;
+      let autoFrontClearance = [30, 35, 40];
+      const lineLog = [];
+      const lineLogLimit = 1200;
+      let lineLogStarted = 0;
       const pulseIntervalMs = 160;
       let lastPulse = -Infinity;
       let connecting = false;
@@ -1343,6 +1348,7 @@
 
       function applyLine(event) {
         const { left, right, mask, time } = event;
+        recordLineSample('вимір', time, mask, left, right);
         advanceLinePose(time);
         Object.assign(frame.line, { mask, time, left, right });
         const moving = Boolean(left || right);
@@ -1370,6 +1376,25 @@
                 leftEffort: Math.abs(left), rightEffort: Math.abs(right) });
         }
       }
+
+      function recordLineSample(event, time = '', mask = '', left = '', right = '', reason = '') {
+        const received = Math.round(performance.now() - lineLogStarted);
+        const sensors = mask === '' ? ['', '', ''] : [mask >> 2, (mask >> 1) & 1, mask & 1];
+        lineLog.push([event, time, received, ...sensors, left, right, reason]);
+        if (lineLog.length > lineLogLimit) lineLog.shift();
+      }
+
+      lineLogButton.addEventListener('click', () => {
+        if (!lineLog.length) return;
+        const header = 'подія,Arduino_мс,браузер_мс_від_старту,лівий_датчик,середній_датчик,правий_датчик,лівий_борт,правий_борт,код_зупинки';
+        const csv = [header, ...lineLog.map(row => row.join(','))].join('\r\n');
+        const link = document.createElement('a');
+        const url = URL.createObjectURL(new Blob(['\ufeff', csv, '\r\n'], { type: 'text/csv;charset=utf-8' }));
+        link.href = url;
+        link.download = 'mashynka-line-log.csv';
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
     
       function applyEvent(event) {
         if (event.kind === 'begin') {
@@ -1379,13 +1404,21 @@
           recoveryPending = null;
           retreatCount = 0;
           runMode = event.mode === 2 ? 'line' : event.mode === 1 ? 'manual' : 'auto';
-          if (runMode === 'line') frame.line = { mask: null, time: null, left: 0, right: 0, travel: 0 };
+          if (runMode === 'line') {
+            frame.line = { mask: null, time: null, left: 0, right: 0, travel: 0 };
+            lineLog.length = 0;
+            lineLogStarted = performance.now();
+            recordLineSample('старт', event.time);
+          }
           frame.phase = runMode === 'line' ? 'Очікування сигналів датчиків'
             : runMode === 'auto' ? 'Авто · сканування на місці' : 'Ручний · очікування клавіші';
           return;
         }
         if (event.kind === 'end') {
-          if (runMode === 'line') advanceLinePose(event.time);
+          if (runMode === 'line') {
+            advanceLinePose(event.time);
+            recordLineSample('стоп', event.time, '', 0, 0, event.reason);
+          }
           maintaining = false;
           ending = false;
           releaseAllKeys();
@@ -1517,6 +1550,7 @@
         displayCalibration(settingsLocked);
         get('key-help').hidden = modeSelect.value === 'line';
         get('line-help').hidden = modeSelect.value !== 'line';
+        lineLogButton.hidden = !inLiveMode() || !lineLog.length;
         get('key-mode-help').textContent = modeSelect.value === 'auto'
           ? runMode === 'manual' ? 'Ручне перехоплення. Автоматика повертається приблизно за секунду після відпускання всіх стрілок.'
             : 'Під час автозаїзду стрілки тимчасово перехоплюють керування.'
@@ -1531,6 +1565,7 @@
     
       function closeLink(notice) {
         const wasActive = runMode !== null || starting;
+        if (runMode === 'line') recordLineSample('зв’язок перервано');
         const linked = device;
         controlEpoch += 1;
         maintaining = connecting = starting = ending = ready = holdBusy = repeatHold = false;
@@ -1577,7 +1612,7 @@
           return { kind: 'calibration', test: cycle, elapsed: what, result: value };
         }
         if ((type === 'B' || type === 'T') && fields.length === 2 && (cycle === 0 || cycle === 1 || (type === 'B' && cycle === 2))) {
-          return { kind: type === 'B' ? 'begin' : 'mode', mode: cycle };
+          return { kind: type === 'B' ? 'begin' : 'mode', mode: cycle, time };
         }
         if (type === 'Y' && fields.length === 4 && cycle >= 0 && cycle <= 7
             && Math.abs(what) <= 100 && Math.abs(value) <= 100) {
@@ -1735,6 +1770,7 @@
           supportsLineTiming = hello.version >= 12;
           supportsLinePacing = hello.version === 13;
           supportsForwardLineSteering = hello.version >= 15;
+          autoFrontClearance = hello.version >= 17 ? [15, 18, 20] : [30, 35, 40];
           worldGrid.clear();
           frame = emptyFrame();
           message = `Під’єднано · ${device.name || 'DX‑BT24'} · прошивка ${firmwareReleases[hello.version]}`;

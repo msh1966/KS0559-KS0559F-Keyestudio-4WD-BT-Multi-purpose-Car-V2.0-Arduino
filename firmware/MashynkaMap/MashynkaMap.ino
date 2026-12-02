@@ -30,7 +30,7 @@ const uint16_t defaultLineQuarterMs = 625, maxLineQuarterMs = 2500;
 const uint16_t calibrationMinMs = 100, calibrationMaxMs = 4000;
 const uint8_t guardDistanceCm = 18;
 const uint8_t forwardDistanceCm = 30;
-const uint8_t autoFrontClearance[] = {30, 35, 40};
+const uint8_t autoFrontClearance[] = {15, 18, 20};
 const uint8_t diagonalDistanceCm = 19;
 const int8_t scanAngles[] = {-90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90};
 const uint8_t scanCount = sizeof(scanAngles) / sizeof(scanAngles[0]);
@@ -415,7 +415,7 @@ void readCommands() {
       calibrationDigits = 0;
     }
     switch (command) {
-      case 'Q': Serial.println(F("R,16")); break;
+      case 'Q': Serial.println(F("R,17")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'C': calibrationDigits = 5; requestedMs = 0; break;
       case 'A':
@@ -497,7 +497,7 @@ void scanWhileDriving(uint32_t now) {
   const int8_t angle = scanAngles[scanIndex];
   const uint16_t echo = readEcho();
   const uint8_t clearance = angle >= -15 && angle <= 15 ? autoFrontClearance[speedLevel] : guardDistanceCm;
-  if (angle >= -45 && angle <= 45 && echo && echo < clearance * 58) {
+  if (echo && echo < clearance * 58) {
     finishDrive();
     avoidPending = true;
     reportGuard(echo, angle);
@@ -506,10 +506,9 @@ void scanWhileDriving(uint32_t now) {
   lastProgress = millis();
   reportMovement('P', lastProgress);
   reportEcho(angle, echo);
-  // На середній і високій швидкості частіше повертаємо промінь до курсу.
-  const uint8_t edge = speedLevel == 0 ? scanCenter : 3;
-  if (scanIndex == scanCenter - edge) sweepDirection = 1;
-  if (scanIndex == scanCenter + edge) sweepDirection = -1;
+  // На ходу обмежуємо розгортку до ±30°, щоб частіше перевіряти курс.
+  if (scanIndex == scanCenter - 2) sweepDirection = 1;
+  if (scanIndex == scanCenter + 2) sweepDirection = -1;
   scanIndex += sweepDirection;
   pointSensor(scanAngles[scanIndex]);
 }
