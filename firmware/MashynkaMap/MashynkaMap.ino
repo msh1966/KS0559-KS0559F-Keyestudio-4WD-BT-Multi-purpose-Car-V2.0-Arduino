@@ -23,7 +23,7 @@ const uint16_t manualLimitMs = 420;
 const uint16_t overrideIdleMs = 1000;
 const uint16_t progressIntervalMs = 200;
 const uint16_t lineSampleMs = 25, lineReportMs = 160;
-const uint16_t lineLossMs = 100;
+const uint16_t lineLossMs = 2 * lineSampleMs;
 const uint8_t lineConfirmSamples = 2;
 const uint16_t lineSideMemoryMs = 175;
 const uint16_t defaultLineQuarterMs = 625, maxLineQuarterMs = 2500;
@@ -63,7 +63,7 @@ uint16_t requestedMs = 0;
 uint32_t lastLineSeen = 0, lastLineSample = 0, lastLineSideAt = 0;
 uint8_t lastLineMask = 0xff;
 bool lookingForFirstLine = false;
-int8_t lastLineSide = 0, pendingLineSide = 0;
+int8_t lastLineSide = 0, lineSteeringSide = 0, pendingLineSide = 0;
 int16_t lineLeft = 0, lineRight = 0;
 uint16_t leftLineQuarter = defaultLineQuarterMs, rightLineQuarter = defaultLineQuarterMs;
 uint16_t requestedLeftQuarter = 0, requestedRightQuarter = 0;
@@ -290,7 +290,7 @@ void beginTracking() {
   lastLineSample = now - lineSampleMs;
   lastLineMask = 0xff;
   lookingForFirstLine = true;
-  lastLineSide = pendingLineSide = 0;
+  lastLineSide = lineSteeringSide = pendingLineSide = 0;
   lineSweep = lineCenterHits = 0;
   printEvent('B', now);
   Serial.println(F(",2"));
@@ -315,26 +315,27 @@ void startLineSweep(uint32_t now, int8_t side) {
   lineSweepSide = side;
   lineSweepStarted = now;
   const uint16_t quarter = side < 0 ? leftLineQuarter : rightLineQuarter;
-  // Пошук охоплює приблизно ±100° від курсу, з якого почався.
-  lineSweepDuration = quarter * (lineSweep == 1 ? 10UL : 20UL) / 9;
+  // Спершу до 180° від початкового курсу, потім через нього до іншої межі.
+  lineSweepDuration = quarter * (lineSweep == 1 ? 2U : 4U);
   const int16_t power = autoForwardEfforts[0];
   setLineDrive(side * power, -side * power);
 }
 
 void steerAlongLine(bool left, bool middle, bool right, uint32_t now) {
   const int8_t side = left == right ? 0 : left ? -1 : 1;
-  const int16_t outer = autoForwardEfforts[0];
-  if (side && side != pendingLineSide) {
+  // Перший боковий сигнал коригує курс одразу. Фільтруємо лише зміну боку.
+  if (side && side == -lineSteeringSide && side != pendingLineSide) {
     pendingLineSide = side;
-    setLineDrive(outer, outer);
     return;
   }
-  pendingLineSide = side;
+  pendingLineSide = 0;
+  lineSteeringSide = side;
   if (side) {
     lastLineSide = side;
     lastLineSideAt = now;
   }
-  const int16_t inner = middle ? outer - 15 : outer - 45;
+  const int16_t outer = autoForwardEfforts[0];
+  const int16_t inner = middle ? outer * 3 / 5 : 0;
   setLineDrive(side < 0 ? inner : outer, side > 0 ? inner : outer);
 }
 
@@ -357,7 +358,7 @@ void trackLine(uint32_t now) {
       lineSweep = lineCenterHits = 0;
       lookingForFirstLine = false;
       lastLineSeen = now;
-      pendingLineSide = 0;
+      lineSteeringSide = pendingLineSide = 0;
       steerAlongLine(left, middle, right, now);
     } else if (sweepEnded) {
       if (lineSweep == 1) startLineSweep(now, -lineSweepSide);
@@ -414,7 +415,7 @@ void readCommands() {
       calibrationDigits = 0;
     }
     switch (command) {
-      case 'Q': Serial.println(F("R,15")); break;
+      case 'Q': Serial.println(F("R,16")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'C': calibrationDigits = 5; requestedMs = 0; break;
       case 'A':

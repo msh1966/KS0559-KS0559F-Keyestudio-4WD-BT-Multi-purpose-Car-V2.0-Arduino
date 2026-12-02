@@ -206,7 +206,7 @@
 
     <section class="panel" id="map-panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8.6</span></h2>
+        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8.7</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -306,7 +306,7 @@
                 <label>Назад, см/с <input id="cal-reverse" type="number" value="20" min="0.1" step="any" required></label>
                 <label>Ліворуч, °/с <input id="cal-left" type="number" value="225" min="0.1" step="any" required></label>
                 <label>Праворуч, °/с <input id="cal-right" type="number" value="225" min="0.1" step="any" required></label>
-                <label>Колія для руху по лінії, см <input id="cal-line-track" type="number" value="14" min="1" step="any" required title="Відстань між серединами шин лівого й правого бортів"></label>
+                <label>Між серединами лівої та правої шин, см <input id="cal-line-track" type="number" value="14" min="1" step="any" required title="Ширина колії машинки для розрахунку траєкторії"></label>
               </div>
             </details>
             <div class="calibration-footer">
@@ -987,8 +987,8 @@
         4: 'Зупинка: лінію втрачено',
       };
       const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
-      const firmwareProtocol = 15;
-      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8', 10: '3.8.1', 11: '3.8.2', 12: '3.8.3', 13: '3.8.4', 14: '3.8.5', 15: '3.8.6' };
+      const firmwareProtocol = 16;
+      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8', 10: '3.8.1', 11: '3.8.2', 12: '3.8.3', 13: '3.8.4', 14: '3.8.5', 15: '3.8.6', 16: '3.8.7' };
       const serviceId = 0xffe0;
       const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
       const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
