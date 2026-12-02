@@ -24,6 +24,7 @@ const uint16_t overrideIdleMs = 1000;
 const uint16_t progressIntervalMs = 200;
 const uint16_t lineSampleMs = 35, lineReportMs = 160;
 const uint16_t lineSideMemoryMs = 175;
+const uint16_t defaultLineQuarterMs = 625, maxLineQuarterMs = 2500;
 const uint16_t calibrationMinMs = 100, calibrationMaxMs = 4000;
 const uint8_t guardDistanceCm = 18;
 const uint8_t forwardDistanceCm = 30;
@@ -59,10 +60,16 @@ uint8_t calibrationTest = 0, calibrationDigits = 0, requestedTest = 0;
 uint16_t requestedMs = 0;
 uint32_t lastLineSeen = 0, lastLineSample = 0, lastLineSideAt = 0;
 uint8_t lastLineMask = 0xff;
-bool lineAcquired = false;
-bool lineChannelsSwapped = false;
+bool lookingForFirstLine = false;
 int8_t lastLineSide = 0;
 int16_t lineLeft = 0, lineRight = 0;
+uint16_t leftLineQuarter = defaultLineQuarterMs, rightLineQuarter = defaultLineQuarterMs;
+uint16_t requestedLeftQuarter = 0, requestedRightQuarter = 0;
+uint8_t lineTimingDigits = 0;
+uint8_t lineSweep = 0;
+int8_t lineSweepSide = 0;
+uint32_t lineSweepStarted = 0;
+uint16_t lineSweepDuration = 0;
 
 void printEvent(char type, uint32_t now) {
   Serial.print(type);
@@ -274,15 +281,15 @@ bool calibrationObstacle() {
   return echo && echo < guardDistanceCm * 58;
 }
 
-void beginTracking(bool swapChannels) {
+void beginTracking() {
   phase = TRACK;
   const uint32_t now = millis();
   lastLineSeen = lastLineSideAt = lastProgress = now;
   lastLineSample = now - lineSampleMs;
   lastLineMask = 0xff;
-  lineAcquired = false;
-  lineChannelsSwapped = swapChannels;
+  lookingForFirstLine = true;
   lastLineSide = 0;
+  lineSweep = 0;
   printEvent('B', now);
   Serial.println(F(",2"));
 }
@@ -301,22 +308,43 @@ void reportLine(uint32_t now, uint8_t mask) {
   Serial.print(','); Serial.println(lineRight);
 }
 
+bool searchLine(uint32_t now, bool recentSide) {
+  if (lineSweep && now - lineSweepStarted < lineSweepDuration) return true;
+
+  const uint8_t sweepLimit = recentSide ? 2 : 3;
+  if (lineSweep >= sweepLimit) return false;
+
+  ++lineSweep;
+  lineSweepSide = lineSweep == 1 ? (recentSide ? lastLineSide : -1) : -lineSweepSide;
+  const uint16_t quarter = lineSweepSide < 0 ? leftLineQuarter : rightLineQuarter;
+  // Після 90° в один бік до протилежної межі потрібно 180°.
+  // Без свіжого сигналу спочатку робимо пробний поворот на 30°.
+  if (lineSweep == 1) lineSweepDuration = recentSide ? quarter : max(1U, quarter / 3U);
+  else if (lineSweep == 2 && !recentSide) lineSweepDuration = quarter + quarter / 3U;
+  else lineSweepDuration = 2U * quarter;
+
+  const int16_t power = autoForwardEfforts[0];
+  lineSweepStarted = now;
+  setLineDrive(lineSweepSide * power, -lineSweepSide * power);
+  return true;
+}
+
 void trackLine(uint32_t now) {
-  if (now - lastLineSample < lineSampleMs) return;
+  const bool sweepEnded = lineSweep && now - lineSweepStarted >= lineSweepDuration;
+  if (now - lastLineSample < lineSampleMs && !sweepEnded) return;
   lastLineSample = now;
-  const bool left = digitalRead(lineChannelsSwapped ? lineRightPin : lineLeftPin) == HIGH;
+  const bool left = digitalRead(lineLeftPin) == HIGH;
   const bool middle = digitalRead(lineMiddlePin) == HIGH;
-  const bool right = digitalRead(lineChannelsSwapped ? lineLeftPin : lineRightPin) == HIGH;
+  const bool right = digitalRead(lineRightPin) == HIGH;
   const uint8_t mask = (left ? 4 : 0) | (middle ? 2 : 0) | (right ? 1 : 0);
   const int16_t previousLeft = lineLeft, previousRight = lineRight;
   const uint32_t sinceLine = now - lastLineSeen;
   const bool recentSide = lastLineSide != 0 && lastLineSeen - lastLineSideAt <= lineSideMemoryMs;
   const uint16_t searchAt = recentSide ? 35 : 70;
-  const uint16_t reverseAt = searchAt + (recentSide ? 250 : 105);
-  const uint16_t searchLimit = reverseAt + (recentSide ? 560 : 420);
-  const bool stop = !mask && sinceLine >= (lineAcquired ? searchLimit : 200);
+  bool stop = false;
   if (mask) {
-    lineAcquired = true;
+    lookingForFirstLine = false;
+    lineSweep = 0;
     lastLineSeen = now;
     const int16_t outer = forwardPower(true);
     if (left != right) {
@@ -325,14 +353,12 @@ void trackLine(uint32_t now) {
       const int16_t inner = middle ? outer - 28 : -outer / 2;
       setLineDrive(left ? inner : outer, right ? inner : outer);
     } else setLineDrive(outer, outer);
-  } else if (!lineAcquired || stop) {
-    setLineDrive(0, 0);
-  } else if (sinceLine >= searchAt) {
-    // Без свіжого бокового сигналу перший поворот короткий, а зворотний ширший.
-    const int8_t firstSide = recentSide ? lastLineSide : -1;
-    const int8_t side = sinceLine < reverseAt ? firstSide : -firstSide;
+  } else if (lookingForFirstLine) {
     const int16_t power = autoForwardEfforts[0];
-    setLineDrive(side * power, -side * power);
+    setLineDrive(-power, power);
+  } else if (sinceLine >= searchAt) {
+    stop = !searchLine(now, recentSide);
+    if (stop) setLineDrive(0, 0);
   }
 
   // Кожна зміна керування має мітку часу Arduino для відтворення траєкторії.
@@ -348,6 +374,20 @@ void readCommands() {
   // Обмеження не дає потоку UART затримати перевірку зупинки.
   for (uint8_t count = 0; count < 16 && Serial.available(); ++count) {
     const int command = Serial.read();
+    if (lineTimingDigits) {
+      if (command >= '0' && command <= '9') {
+        uint16_t &value = lineTimingDigits > 4 ? requestedLeftQuarter : requestedRightQuarter;
+        value = value * 10 + command - '0';
+        if (--lineTimingDigits == 0
+            && requestedLeftQuarter > 0 && requestedLeftQuarter <= maxLineQuarterMs
+            && requestedRightQuarter > 0 && requestedRightQuarter <= maxLineQuarterMs) {
+          leftLineQuarter = requestedLeftQuarter;
+          rightLineQuarter = requestedRightQuarter;
+        }
+        continue;
+      }
+      lineTimingDigits = 0;
+    }
     if (calibrationDigits != 0) {
       if (command >= '0' && command <= '9') {
         if (calibrationDigits == 5) requestedTest = command - '0';
@@ -358,16 +398,22 @@ void readCommands() {
       calibrationDigits = 0;
     }
     switch (command) {
-      case 'Q': Serial.println(F("R,11")); break;
+      case 'Q': Serial.println(F("R,12")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'C': calibrationDigits = 5; requestedMs = 0; break;
+      case 'A':
+        if (phase == IDLE) {
+          requestedLeftQuarter = requestedRightQuarter = 0;
+          lineTimingDigits = 8;
+        }
+        break;
       case '1': case '2': case '3':
         if (phase == IDLE) speedLevel = command - '1';
         break;
       case 'B': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(false); break;
       case 'J': if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) startRun(true); break;
-      case 'T': case 'W':
-        if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) beginTracking(command == 'W');
+      case 'T':
+        if (phase == IDLE && heartbeatSeen && millis() - lastHeartbeat < heartbeatLimitMs) beginTracking();
         break;
       case 'F': manualCommand(1); break;
       case 'V': manualCommand(-1); break;

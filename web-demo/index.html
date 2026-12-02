@@ -206,7 +206,7 @@
 
     <section class="panel" id="map-panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8.2</span></h2>
+        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8.3</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -266,8 +266,7 @@
         <button id="live-start" type="button" disabled>Запустити</button>
         <button id="live-stop" type="button" disabled>Стоп</button>
         <span class="link-state" id="live-status" role="status">Bluetooth від’єднано</span>
-        <p class="key-help" id="line-help" hidden>Поставте середній датчик над чорною лінією на світлій поверхні. Для першого заїзду виберіть низьку швидкість.</p>
-        <label class="key-help" id="line-swap-option" hidden><input id="line-swap" type="checkbox"> Поміняти місцями лівий і правий датчики</label>
+        <p class="key-help" id="line-help" hidden>На старті машинка обертається на місці, доки датчик не побачить стрічку. Кнопка «Стоп» перериває пошук.</p>
         <p class="key-help" id="key-help" hidden><kbd>↑</kbd> уперед <kbd>↓</kbd> назад <kbd>←</kbd> ліворуч <kbd>→</kbd> праворуч. <span id="key-mode-help">Відпустіть стрілку, щоб зупинити колеса.</span></p>
         <details class="calibration">
           <summary>Калібрування траєкторії</summary>
@@ -987,8 +986,8 @@
         4: 'Зупинка: лінію втрачено',
       };
       const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
-      const firmwareProtocol = 11;
-      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8', 10: '3.8.1', 11: '3.8.2' };
+      const firmwareProtocol = 12;
+      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8', 10: '3.8.1', 11: '3.8.2', 12: '3.8.3' };
       const serviceId = 0xffe0;
       const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
       const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
@@ -1043,7 +1042,7 @@
       let writer = null;
       let ready = false;
       let supportsLine = false;
-      let supportsLineSwap = false;
+      let supportsLineTiming = false;
       const pulseIntervalMs = 160;
       let lastPulse = -Infinity;
       let connecting = false;
@@ -1501,8 +1500,6 @@
         displayCalibration(settingsLocked);
         get('key-help').hidden = modeSelect.value === 'line';
         get('line-help').hidden = modeSelect.value !== 'line';
-        get('line-swap-option').hidden = modeSelect.value !== 'line' || !supportsLineSwap;
-        get('line-swap').disabled = settingsLocked;
         get('key-mode-help').textContent = modeSelect.value === 'auto'
           ? runMode === 'manual' ? 'Ручне перехоплення. Автоматика повертається приблизно за секунду після відпускання всіх стрілок.'
             : 'Під час автозаїзду стрілки тимчасово перехоплюють керування.'
@@ -1521,7 +1518,7 @@
         controlEpoch += 1;
         maintaining = connecting = starting = ending = ready = holdBusy = repeatHold = false;
         supportsLine = false;
-        supportsLineSwap = false;
+        supportsLineTiming = false;
         if (modeSelect.value === 'line') modeSelect.value = 'auto';
         if (calibrationActive) calibrationMessage = 'Маневр перервано. Після під’єднання повторіть вимір.';
         calibrationActive = false;
@@ -1713,7 +1710,7 @@
           if (epoch !== controlEpoch) return;
           ready = true;
           supportsLine = hello.version >= 9;
-          supportsLineSwap = hello.version >= 11;
+          supportsLineTiming = hello.version >= 12;
           worldGrid.clear();
           frame = emptyFrame();
           message = `Під’єднано · ${device.name || 'DX‑BT24'} · прошивка ${firmwareReleases[hello.version]}`;
@@ -1885,12 +1882,14 @@
         if (invalid) { invalid.closest('details').open = true; invalid.reportValidity(); return; }
         calibration = Object.fromEntries(Object.entries(fields).map(([name, input]) => [name, input.valueAsNumber]));
         const [command, modeCode] = startModes[mode];
-        const startCommand = mode === 'line' && supportsLineSwap && get('line-swap').checked ? 'W' : command;
+        const quarterTime = rate => String(clamp(Math.floor(90000 * pivotReferenceEffort / (rate * lineReferenceEfforts[0])),
+          1, 2500)).padStart(4, '0');
+        const searchTiming = mode === 'line' && supportsLineTiming ? `A${quarterTime(calibration.left)}${quarterTime(calibration.right)}` : '';
         const epoch = ++controlEpoch;
         starting = true;
         display();
         try {
-          await exchange(() => queued(`H${speedSelect.value}${startCommand}`, epoch),
+          await exchange(() => queued(`H${speedSelect.value}${searchTiming}${command}`, epoch),
                          record => record.kind === 'begin' && record.mode === modeCode);
           if (epoch === controlEpoch && inLiveMode()) {
             maintaining = true;
