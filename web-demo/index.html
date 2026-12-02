@@ -206,7 +206,7 @@
 
     <section class="panel" id="map-panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8</span></h2>
+        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8.1</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -986,8 +986,8 @@
         4: 'Зупинка: лінію втрачено',
       };
       const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
-      const firmwareProtocol = 9;
-      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8' };
+      const firmwareProtocol = 10;
+      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8', 10: '3.8.1' };
       const serviceId = 0xffe0;
       const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
       const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
@@ -1332,16 +1332,23 @@
         advanceLinePose(time);
         Object.assign(frame.line, { mask, time, left, right });
         const moving = Boolean(left || right);
-        const label = !moving ? 'Привід зупинено' : left < right ? 'Корекція ліворуч'
+        const searching = mask === 0 && moving && left === -right;
+        const gap = mask === 0 && moving && !searching;
+        const label = !moving ? 'Привід зупинено' : searching ? 'Пошук лінії' : gap ? 'Короткий провал сигналу'
+          : left < right ? 'Корекція ліворуч'
           : right < left ? 'Корекція праворуч' : 'Рух прямо';
-        const reason = moving ? 'Керування за нижніми датчиками.' : 'Очікуємо підтвердження лінії або зупинку заїзду.';
+        const reason = searching ? (left < right ? 'Розворот ліворуч на місці.' : 'Розворот праворуч на місці.')
+          : gap ? 'Попередню команду коротко утримано.' : moving ? 'Керування за нижніми датчиками.'
+          : 'Очікуємо підтвердження лінії або зупинку заїзду.';
         frame.phase = label;
         frame.drive = moving ? { kind: 'line' } : null;
         const last = frame.commands[0];
+        const direction = value => value < 0 ? 'back' : value > 0 ? 'forward' : 'stop';
+        const leftDirection = direction(left), rightDirection = direction(right);
         if (last?.lineMask !== mask || last?.label !== label
+            || last?.left !== leftDirection || last?.right !== rightDirection
             || last?.leftEffort !== Math.abs(left) || last?.rightEffort !== Math.abs(right)) {
-          const direction = value => value < 0 ? 'back' : value > 0 ? 'forward' : 'stop';
-          log({ cycle: 'Лінія', scan: [], lineMask: mask, label, reason, left: direction(left), right: direction(right),
+          log({ cycle: 'Лінія', scan: [], lineMask: mask, label, reason, left: leftDirection, right: rightDirection,
                 leftEffort: Math.abs(left), rightEffort: Math.abs(right) });
         }
       }
@@ -1700,7 +1707,7 @@
           await exchange(() => write('S'), record => record.kind === 'end');
           if (epoch !== controlEpoch) return;
           ready = true;
-          supportsLine = hello.version === firmwareProtocol;
+          supportsLine = hello.version === 9 || hello.version === firmwareProtocol;
           worldGrid.clear();
           frame = emptyFrame();
           message = `Під’єднано · ${device.name || 'DX‑BT24'} · прошивка ${firmwareReleases[hello.version]}`;
