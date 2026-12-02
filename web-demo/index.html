@@ -92,6 +92,7 @@
     .calibration-profiles dd { margin: 0; }
     .calibration-card output { font-variant-numeric: tabular-nums; color: var(--text); }
     .calibration-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+    #cal-startup { color: var(--muted); font-size: .9rem; }
     .calibration-card details { margin-top: 14px; }
     .calibration-fields { display: flex; flex-wrap: wrap; gap: 8px 17px; margin-top: 8px; }
     .calibration-fields label { display: flex; align-items: baseline; gap: 5px; }
@@ -254,6 +255,10 @@
           <input id="timeline" type="range" min="0" max="0" step="1" value="0">
           <output id="position" for="timeline">0 / 0</output>
         </label>
+      </div>
+      <div class="transport" id="cal-startup" hidden>
+        <span id="cal-startup-status" role="status"></span>
+        <button id="cal-startup-folder" type="button">Обрати папку калібрування</button>
       </div>
       <div class="transport" id="live-controls" aria-label="Керування реальною машинкою" hidden>
         <button id="live-connect" type="button">Під’єднати Bluetooth</button>
@@ -1025,6 +1030,9 @@
       const saveButton = get('cal-save');
       const measurementStatus = get('cal-status');
       const folderButton = get('cal-folder');
+      const startupFolderNotice = get('cal-startup');
+      const startupFolderStatus = get('cal-startup-status');
+      const startupFolderButton = get('cal-startup-folder');
       const fileStatus = get('cal-file-status');
       const canPickFolder = typeof window.showDirectoryPicker === 'function';
       const settingsFilename = 'calibration.json';
@@ -1546,6 +1554,13 @@
         lineOption.disabled = !supportsLine;
         speedSelect.disabled = settingsLocked || modeSelect.value === 'line';
         folderButton.disabled = !canPickFolder || settingsLocked;
+        startupFolderNotice.hidden = !canPickFolder || folderBusy || Boolean(activeFolder);
+        startupFolderButton.disabled = settingsLocked;
+        const startupPrompt = rememberedFolder
+          ? 'Підтвердьте доступ до збереженої папки, щоб завантажити calibration.json.'
+          : fileStatus.textContent;
+        if (startupFolderStatus.textContent !== startupPrompt) startupFolderStatus.textContent = startupPrompt;
+        startupFolderButton.textContent = rememberedFolder ? 'Підтвердити доступ' : 'Обрати папку калібрування';
         for (const input of Object.values(fields)) input.disabled = settingsLocked;
         displayCalibration(settingsLocked);
         get('key-help').hidden = modeSelect.value === 'line';
@@ -1929,6 +1944,7 @@
         });
       }
       folderButton.addEventListener('click', chooseCalibrationFolder);
+      startupFolderButton.addEventListener('click', chooseCalibrationFolder);
       saveButton.addEventListener('click', () => {
         if (movementActive() || ending || folderBusy || saveButton.disabled) return;
         rememberSpeed();
