@@ -22,6 +22,7 @@ const uint16_t heartbeatLimitMs = 1100;
 const uint16_t manualLimitMs = 420;
 const uint16_t overrideIdleMs = 1000;
 const uint16_t progressIntervalMs = 200;
+const uint16_t lineSampleMs = 35, lineReportMs = 160;
 const uint16_t calibrationMinMs = 100, calibrationMaxMs = 4000;
 const uint8_t guardDistanceCm = 18;
 const uint8_t forwardDistanceCm = 30;
@@ -32,7 +33,7 @@ const uint8_t scanCount = sizeof(scanAngles) / sizeof(scanAngles[0]);
 const uint8_t scanCenter = scanCount / 2;
 
 enum Phase : uint8_t { IDLE, SCAN, CENTER, DRIVE, SETTLE, MANUAL, CAL_CENTER, CAL_DRIVE, TRACK };
-enum StopReason : uint8_t { OPERATOR = 1, LINK_TIMEOUT, NO_CLEARANCE, LINE_LOST, LINE_OBSTACLE };
+enum StopReason : uint8_t { OPERATOR = 1, LINK_TIMEOUT, NO_CLEARANCE, LINE_LOST };
 const uint8_t calibrationBlocked = 4;
 
 Servo scanner;
@@ -55,8 +56,8 @@ bool overrideReleased = false;
 bool manualForwardBlocked = false;
 uint8_t calibrationTest = 0, calibrationDigits = 0, requestedTest = 0;
 uint16_t requestedMs = 0;
-uint32_t lastLineSeen = 0;
-uint16_t lineEcho = 0;
+uint32_t lastLineSeen = 0, lastLineSample = 0;
+uint8_t lastLineMask = 0xff;
 int16_t lineLeft = 0, lineRight = 0;
 
 void printEvent(char type, uint32_t now) {
@@ -271,10 +272,11 @@ bool calibrationObstacle() {
 
 void beginTracking() {
   phase = TRACK;
-  pointSensor(0);
-  phaseSince = lastGuard = lastLineSeen = lastProgress = millis();
-  lineEcho = 0;
-  printEvent('B', phaseSince);
+  const uint32_t now = millis();
+  lastLineSeen = lastProgress = now;
+  lastLineSample = now - lineSampleMs;
+  lastLineMask = 0xff;
+  printEvent('B', now);
   Serial.println(F(",2"));
 }
 
@@ -289,46 +291,32 @@ void reportLine(uint32_t now, uint8_t mask) {
   printEvent('Y', now);
   Serial.print(','); Serial.print(mask);
   Serial.print(','); Serial.print(lineLeft);
-  Serial.print(','); Serial.print(lineRight);
-  Serial.print(','); Serial.println(lineEcho);
+  Serial.print(','); Serial.println(lineRight);
 }
 
 void trackLine(uint32_t now) {
-  if (now - phaseSince < servoSettleMs) return;
+  if (now - lastLineSample < lineSampleMs) return;
+  lastLineSample = now;
   const bool left = digitalRead(lineLeftPin) == HIGH;
   const bool middle = digitalRead(lineMiddlePin) == HIGH;
   const bool right = digitalRead(lineRightPin) == HIGH;
   const uint8_t mask = (left ? 4 : 0) | (middle ? 2 : 0) | (right ? 1 : 0);
   const bool found = middle || left != right;
-  if (!found) setLineDrive(0, 0);
-
-  if (lastGuard == phaseSince || now - lastGuard >= 83) {
-    lastGuard = now;
-    lineEcho = readEcho();
-    if (lineEcho && lineEcho < autoFrontClearance[speedLevel] * 58) {
-      setLineDrive(0, 0);
-      reportLine(millis(), mask);
-      stopRun(LINE_OBSTACLE);
-      return;
-    }
-  }
-
   if (found) {
     lastLineSeen = now;
     const int16_t outer = forwardPower(true);
     const int16_t inner = middle ? outer - 35 : -outer;
     if (left != right) setLineDrive(left ? inner : outer, right ? inner : outer);
     else setLineDrive(outer, outer);
-  } else if (now - lastLineSeen >= 200) {
-    reportLine(millis(), mask);
-    stopRun(LINE_LOST);
-    return;
-  }
+  } else setLineDrive(0, 0);
 
-  if (now - lastProgress >= 160) {
+  // Кожна зміна керування має мітку часу Arduino для відтворення траєкторії.
+  if (mask != lastLineMask || now - lastProgress >= lineReportMs) {
+    lastLineMask = mask;
     lastProgress = now;
     reportLine(millis(), mask);
   }
+  if (!found && now - lastLineSeen >= 200) stopRun(LINE_LOST);
 }
 
 void readCommands() {
@@ -345,7 +333,7 @@ void readCommands() {
       calibrationDigits = 0;
     }
     switch (command) {
-      case 'Q': Serial.println(F("R,8")); break;
+      case 'Q': Serial.println(F("R,9")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'C': calibrationDigits = 5; requestedMs = 0; break;
       case '1': case '2': case '3':
