@@ -117,13 +117,40 @@
     #display-state, #projection-state { margin: 0; color: var(--muted); font-size: .88rem; }
     body[data-screen="controller"] .controller-heading { display: inline; }
     body[data-screen="controller"] :is(.brand, h1, .intro, .map-heading, .map-area, .legend, .telemetry, .note) { display: none; }
-    body[data-screen="presentation"] .wrap { width: min(100% - 40px, 1800px); }
-    body[data-screen="presentation"] main { padding-block: 16px 20px; }
-    body[data-screen="presentation"] h1 { font-size: clamp(1.8rem, 4vh, 3.25rem); margin-bottom: 14px; }
+    body[data-screen="presentation"] .wrap { width: calc(100% - 32px); }
+    body[data-screen="presentation"] main { padding-block: 8px 10px; }
+    body[data-screen="presentation"] h1 { font-size: clamp(1.45rem, 3vh, 2.2rem); margin-bottom: 8px; }
     body[data-screen="presentation"] :is(.intro, .transport, .map-settings label, #open-display, #display-state, .note) { display: none; }
-    body[data-screen="presentation"] canvas { height: clamp(230px, calc(100vh - 375px), 900px); }
-    body[data-screen="presentation"] .table-wrap { max-height: 185px; overflow: auto; }
-    body[data-screen="presentation"] thead { position: sticky; top: 0; }
+    body[data-screen="presentation"] canvas { height: clamp(210px, calc(100vh - 380px), 800px); }
+    body[data-screen="presentation"] .rays { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 9px; }
+    body[data-screen="presentation"] .rays > div { padding: 3px; gap: 4px; font-size: .74rem; }
+    body[data-screen="presentation"] .rays dd { overflow-wrap: anywhere; }
+    body[data-screen="presentation"] .telemetry { margin-top: 8px; }
+    body[data-screen="presentation"] table { table-layout: fixed; font-size: .83rem; }
+    body[data-screen="presentation"] :is(th, td) { padding-block: 3px; }
+    body[data-screen="presentation"] .range-values { flex-wrap: nowrap; gap: 5px; overflow: hidden; }
+    body[data-screen="presentation"] :is(.decision strong, .decision small, .motor small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: inherit; }
+    body[data-screen="presentation"] .decision small { font-size: .75rem; }
+    @media (min-width: 821px) and (min-height: 600px) {
+      body[data-screen="presentation"] { height: 100dvh; display: flex; flex-direction: column; }
+      body[data-screen="presentation"] .brand .wrap { padding-block: 7px; }
+      body[data-screen="presentation"] main { flex: 1; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+      body[data-screen="presentation"] #map-panel { min-height: 0; display: flex; flex-direction: column; }
+      body[data-screen="presentation"] .map-area { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+      body[data-screen="presentation"] canvas { height: 100%; }
+      body[data-screen="presentation"] .scan { overflow: auto; padding: 9px 10px; }
+      body[data-screen="presentation"] .scan small { margin-top: 6px; }
+      body[data-screen="presentation"] #phase { margin-bottom: 5px; }
+      body[data-screen="presentation"] .panel-head { padding-block: 4px; }
+      body[data-screen="presentation"] .map-settings { margin-left: auto; }
+      body[data-screen="presentation"] .map-settings button { min-height: 26px; }
+      body[data-screen="presentation"] .legend { padding-block: 4px; }
+      body[data-screen="presentation"] .table-wrap { min-height: 204px; }
+    }
+    @media (min-width: 821px) and (min-height: 600px) and (max-height: 700px) {
+      body[data-screen="presentation"] .table-wrap { min-height: 134px; }
+      body[data-screen="presentation"] :is(.decision small, .motor small) { display: none; }
+    }
     :fullscreen #fullscreen-display { display: none; }
     .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
     @media (max-width: 820px) {
@@ -166,9 +193,9 @@
     <h1>Як машинка будує карту?</h1>
     <p class="intro">Запусти заїзд або проходь його по кроках. Подивись, як відлуння ультразвуку з різних місць збираються в одну карту.</p>
 
-    <section class="panel" aria-labelledby="map-title">
+    <section class="panel" id="map-panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.5</span></h2>
+        <h2 id="map-title"><span class="map-heading">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.6</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -290,6 +317,7 @@
     const cellCm = 4;
     const columns = widthCm / cellCm;
     const rows = heightCm / cellCm;
+    const maxMapColumns = 4 * columns;
     const sensorOffset = 7;
     const maxRange = 180;
     const robotRadius = 10;
@@ -393,19 +421,28 @@
     }
 
     function followMap(frame, world) {
+      const view = projectionSize ?? { width: canvas.clientWidth, height: canvas.clientHeight };
+      const insetX = projectionSize ? 24 : 32;
+      const insetY = projectionSize ? 28 : 38;
+      const gridColumns = view.width > insetX && view.height > insetY
+        ? clamp(Math.floor((view.width - insetX) * rows / (view.height - insetY)), columns, maxMapColumns) : columns;
+      const gridWidth = gridColumns * cellCm;
+      const previousColumns = frame.grid.length / rows;
       const margin = 32;
       const follow = (position, origin, size) => {
         if (position < origin + margin) return Math.floor((position - margin) / cellCm) * cellCm;
         if (position > origin + size - margin) return Math.ceil((position - size + margin) / cellCm) * cellCm;
         return origin;
       };
-      const x = follow(frame.pose.x, frame.gridOrigin.x, widthCm);
+      const originX = frame.gridOrigin.x + Math.round((previousColumns - gridColumns) / 2) * cellCm;
+      const x = follow(frame.pose.x, originX, gridWidth);
       const y = follow(frame.pose.y, frame.gridOrigin.y, heightCm);
+      if (previousColumns !== gridColumns) frame.grid = new Int8Array(rows * gridColumns);
       frame.gridOrigin = { x, y };
       frame.mappedCells = world.size;
       for (let row = 0; row < rows; row++) {
-        for (let column = 0; column < columns; column++) {
-          frame.grid[row * columns + column] = world.get(worldKey(x / cellCm + column, y / cellCm + row)) ?? 0;
+        for (let column = 0; column < gridColumns; column++) {
+          frame.grid[row * gridColumns + column] = world.get(worldKey(x / cellCm + column, y / cellCm + row)) ?? 0;
         }
       }
     }
@@ -538,6 +575,8 @@
     const displayOrigin = localFile ? '*' : window.location.origin;
     const displayChannel = 'mashynka-display-v3';
     let displayWindow = null;
+    let projectionSize = null;
+    let projectionLayoutChanged = () => drawMap(frames[index]);
     let activeDisplayToken = '';
     let displayReady = false;
     let displayTimer = null;
@@ -562,32 +601,37 @@
       if (!context || !canvas.clientWidth || !canvas.clientHeight) return;
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
+      const gridColumns = frame.grid.length / rows;
+      const gridWidth = gridColumns * cellCm;
+      const insetX = presenting ? 24 : 32;
+      const insetY = presenting ? 28 : 38;
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
-      const scale = Math.min((width - 32) / widthCm, (height - 38) / heightCm);
-      const x0 = (width - widthCm * scale) / 2;
+      const scale = Math.min((width - insetX) / gridWidth, (height - insetY) / heightCm);
+      if (scale <= 0) return;
+      const x0 = (width - gridWidth * scale) / 2;
       const y0 = (height - heightCm * scale) / 2 - 3;
       context.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * x0, dpr * y0);
       context.save();
       context.beginPath();
-      context.rect(0, 0, widthCm, heightCm);
+      context.rect(0, 0, gridWidth, heightCm);
       context.clip();
       context.fillStyle = '#0e1a30';
-      context.fillRect(0, 0, widthCm, heightCm);
+      context.fillRect(0, 0, gridWidth, heightCm);
 
       frame.grid.forEach((score, cell) => {
         if (!score) return;
         context.fillStyle = score > 0
           ? `rgba(232, 157, 76, ${Math.min(.78, .14 + score * .125)})`
           : `rgba(77, 181, 215, ${Math.min(.51, .14 - score * .085)})`;
-        context.fillRect((cell % columns) * cellCm, Math.floor(cell / columns) * cellCm, cellCm, cellCm);
+        context.fillRect((cell % gridColumns) * cellCm, Math.floor(cell / gridColumns) * cellCm, cellCm, cellCm);
       });
       context.strokeStyle = '#263752';
       context.lineWidth = 0.35;
       context.beginPath();
-      for (let x = 0; x <= widthCm; x += cellCm) { context.moveTo(x, 0); context.lineTo(x, heightCm); }
-      for (let y = 0; y <= heightCm; y += cellCm) { context.moveTo(0, y); context.lineTo(widthCm, y); }
+      for (let x = 0; x <= gridWidth; x += cellCm) { context.moveTo(x, 0); context.lineTo(x, heightCm); }
+      for (let y = 0; y <= heightCm; y += cellCm) { context.moveTo(0, y); context.lineTo(gridWidth, y); }
       context.stroke();
 
       if (frame.gridOrigin) context.translate(-frame.gridOrigin.x, -frame.gridOrigin.y);
@@ -666,11 +710,13 @@
     }
 
     const markupText = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    const markupTitle = value => markupText(value).replaceAll('"', '&quot;');
 
     function motorMarkup(direction, directionPin, pwmPin, effort = 125) {
       const directionLevel = direction === 'forward' ? 'HIGH' : 'LOW';
       const pwm = { forward: 255 - effort, back: effort, stop: 0 }[direction];
-      return `<strong>${markupText(motorNames[direction])}</strong><small>${directionPin} ${directionLevel} · ШІМ ${pwmPin} ${markupText(pwm)}/255</small>`;
+      const signal = `${directionPin} ${directionLevel} · ШІМ ${pwmPin} ${pwm}/255`;
+      return `<strong title="${markupTitle(signal)}">${markupText(motorNames[direction])}</strong><small>${markupText(signal)}</small>`;
     }
 
     function render() {
@@ -703,10 +749,16 @@
         : frame.phase.startsWith('Гальмування ·') ? 'Заїзд триває · підготовка до об’їзду'
         : frame.drive?.kind && frame.drive.kind !== 'stop' ? 'Подано команду на рух' : 'Привід зупинено';
       get('commands').innerHTML = frame.commands.length ? frame.commands.map(command => {
-        const readings = command.scan.map(sample => `<span><b>${90 - sample.angle}°</b> · ${markupText(distanceLabel(sample.distance))}</span>`).join('');
+        const preview = presenting && command.scan.length > 3
+          ? [0, -45, 45].map(angle => command.scan.find(sample => sample.angle === angle)).filter(Boolean)
+          : command.scan;
+        const readings = preview.map(sample => `<span><b>${90 - sample.angle}°</b> · ${markupText(distanceLabel(sample.distance))}</span>`).join('');
+        const allReadings = command.scan.map(sample => `${90 - sample.angle}° · ${distanceLabel(sample.distance)}`).join(', ');
         const timing = Number.isFinite(command.duration) && command.duration ? ` · ${command.duration.toFixed(3).replace('.', ',')} с` : '';
-        const mappedTurn = command.mappedTurn === undefined ? '' : `<small>На карті · ${command.mappedTurn.toFixed(1).replace('.', ',')}°</small>`;
-        return `<tr><td>${markupText(command.cycle || 'Ручний')}</td><td><div class="range-values">${readings || '—'}</div></td><td class="decision"><strong>${markupText(command.label)}${timing}</strong>${mappedTurn}<small>${markupText(command.reason)}</small></td><td class="motor">${motorMarkup(command.left, 'D2', 'D5', command.effort)}</td><td class="motor">${motorMarkup(command.right, 'D4', 'D6', command.effort)}</td></tr>`;
+        const mappedTurn = command.mappedTurn === undefined ? '' : `На карті · ${command.mappedTurn.toFixed(1).replace('.', ',')}°`;
+        const details = presenting && mappedTurn ? `${mappedTurn} · ${command.reason}` : command.reason;
+        const extra = !presenting && mappedTurn ? `<small>${markupText(mappedTurn)}</small>` : '';
+        return `<tr><td>${markupText(command.cycle || 'Ручний')}</td><td><div class="range-values" title="${markupTitle(allReadings)}">${readings || '—'}</div></td><td class="decision" title="${markupTitle(details)}"><strong>${markupText(command.label)}${timing}</strong>${extra}<small>${markupText(details)}</small></td><td class="motor">${motorMarkup(command.left, 'D2', 'D5', command.effort)}</td><td class="motor">${motorMarkup(command.right, 'D4', 'D6', command.effort)}</td></tr>`;
       }).join('') : '<tr><td colspan="5">Очікування команди на рух.</td></tr>';
       drawMap(frame);
       publishDisplay(frame);
@@ -735,6 +787,7 @@
     function resetDisplay() {
       window.clearInterval(displayTimer);
       displayWindow = displayTimer = null;
+      projectionSize = null;
       activeDisplayToken = '';
       displayReady = false;
       delete document.body.dataset.screen;
@@ -760,7 +813,7 @@
         if (!displayWindow.closed) return;
         resetDisplay();
         displayNotice('display-state', '');
-        render();
+        projectionLayoutChanged();
       }, 400);
     }
 
@@ -774,7 +827,8 @@
       window.addEventListener('message', event => {
         if (!matchesDisplay(event, controller, displayToken) || event.data.type !== 'frame') return;
         const { frame, source, arena: arenaName, outline } = event.data;
-        if (!(frame?.grid instanceof Int8Array) || frame.grid.length !== columns * rows
+        const gridColumns = frame?.grid?.length / rows;
+        if (!(frame?.grid instanceof Int8Array) || !Number.isInteger(gridColumns) || gridColumns < columns || gridColumns > maxMapColumns
             || !Array.isArray(frame.trace) || !Array.isArray(frame.scan) || !Array.isArray(frame.commands) || !frame.pose) return;
         frames = [frame];
         index = 0;
@@ -785,8 +839,6 @@
         receivedFrame = true;
         render();
       });
-      controller?.postMessage({ channel: displayChannel, type: 'ready', token: displayToken }, displayOrigin);
-
       async function toggleFullscreen() {
         try {
           if (document.fullscreenElement) await document.exitFullscreen();
@@ -802,6 +854,12 @@
       });
     }
 
+    function sendViewport(type) {
+      window.opener?.postMessage({
+        channel: displayChannel, type, token: displayToken, width: canvas.clientWidth, height: canvas.clientHeight,
+      }, displayOrigin);
+    }
+
     function pause() {
       window.clearInterval(timer);
       timer = null;
@@ -815,15 +873,23 @@
 
     if (presenting) {
       setupPresentation();
+      sendViewport('ready');
     } else {
       get('open-display').addEventListener('click', openDisplay);
       window.addEventListener('message', event => {
-        if (!matchesDisplay(event, displayWindow, activeDisplayToken) || event.data.type !== 'ready') return;
-        displayReady = true;
-        document.body.dataset.screen = 'controller';
-        displayNotice('display-state', '');
-        get('open-display').textContent = 'Перейти до екрана показу';
-        publishDisplay(frames[index]);
+        if (!matchesDisplay(event, displayWindow, activeDisplayToken)) return;
+        const { type, width, height } = event.data;
+        if (type === 'ready') {
+          displayReady = true;
+          document.body.dataset.screen = 'controller';
+          displayNotice('display-state', '');
+          get('open-display').textContent = 'Перейти до екрана показу';
+        } else if (type !== 'viewport' || !displayReady) return;
+        if (Number.isInteger(width) && width > 32 && width <= 32768 && Number.isInteger(height) && height > 38 && height <= 32768) {
+          if (type === 'viewport' && projectionSize?.width === width && projectionSize.height === height) return;
+          projectionSize = { width, height };
+        }
+        projectionLayoutChanged();
       });
       window.addEventListener('pagehide', () => {
         displayWindow?.close();
@@ -849,7 +915,10 @@
       });
       get('outline').addEventListener('change', () => render());
     }
-    new ResizeObserver(() => drawMap(frames[index])).observe(canvas);
+    new ResizeObserver(() => {
+      if (presenting) sendViewport('viewport');
+      projectionLayoutChanged();
+    }).observe(canvas);
     render();
   </script>
   <script>
@@ -921,6 +990,8 @@
       let receiver = null;
       let writer = null;
       let ready = false;
+      const pulseIntervalMs = 160;
+      let lastPulse = -Infinity;
       let connecting = false;
       let starting = false;
       let ending = false;
@@ -942,6 +1013,10 @@
       const worldGrid = new Map();
       let frame = emptyFrame();
       let demo = { frames, index, outline: get('outline').checked };
+      projectionLayoutChanged = () => {
+        if (inLiveMode()) display();
+        else render();
+      };
 
       function setSpeedFields() {
         for (const [name, value] of Object.entries(speedProfiles[speedIndex])) fields[name].value = value;
@@ -1382,7 +1457,11 @@
             else partialLine += char;
           }
         }
-        if (redraw) display();
+        if (redraw) {
+          // Сповіщення BLE підтримують зв’язок, коли браузер уповільнює фоновий таймер.
+          if (performance.now() - lastPulse >= pulseIntervalMs) pulse();
+          display();
+        }
       }
     
       async function exchange(send, matches, timeout = 1400) {
@@ -1525,6 +1604,7 @@
           return;
         }
         holdBusy = true;
+        lastPulse = performance.now();
         const epoch = controlEpoch;
         const linked = device;
         queued(() => calibrationActive ? 'H' : `H${keyBytes[keys[held]] || 'N'}`, epoch).catch(error => {
@@ -1654,7 +1734,7 @@
         try {
           await exchange(() => queued(`H${speedSelect.value}${mode === 'manual' ? 'J' : 'B'}`, epoch),
                          record => record.kind === 'begin' && record.mode === Number(mode === 'manual'));
-          if (epoch === controlEpoch && inLiveMode() && !document.hidden) {
+          if (epoch === controlEpoch && inLiveMode()) {
             maintaining = true;
             startButton.blur();
             pulse();
@@ -1679,13 +1759,14 @@
         pulse(true);
       });
       document.addEventListener('visibilitychange', () => {
-        if (document.hidden && movementActive()) void stop();
+        if (document.hidden && held) releaseAllKeys();
+        pulse(true);
       });
       window.addEventListener('pagehide', () => {
         // Сторінка може закритися раніше, ніж завершиться запис у BLE.
         if (device || connecting) closeLink('Bluetooth від’єднано. Під’єднайте машинку знову.');
       });
-      window.setInterval(() => pulse(), 160);
+      window.setInterval(() => pulse(), pulseIntervalMs);
       get('source-picker').hidden = false;
       useCalibration(defaultCalibration);
       if (!canPickFolder) fileStatus.textContent = 'Для запису calibration.json відкрийте локальну сторінку в Chrome або Edge.';
