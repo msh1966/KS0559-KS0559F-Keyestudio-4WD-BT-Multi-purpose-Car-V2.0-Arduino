@@ -329,6 +329,7 @@
         <div class="telemetry-status">
           <p id="drive-status">Привід зупинено</p>
           <p id="echo">Очікування першого сигналу ECHO</p>
+          <button id="line-close-lap" type="button" title="Підтвердь, що машинка завершила коло в точці старту" aria-pressed="false" hidden>Замкнути коло на карті</button>
           <button id="line-log-download" type="button" hidden>Зберегти журнал датчиків CSV</button>
         </div>
       </header>
@@ -757,7 +758,8 @@
       for (const id of ['legend-unknown', 'legend-free', 'legend-obstacle']) get(id).hidden = onLine;
       get('line-plot').hidden = !onLine;
       get('scene-title').textContent = onLine ? 'Траєкторія руху по лінії' : 'Карта, яку будує машинка';
-      get('legend-trace').textContent = onLine ? 'Оцінена траєкторія' : 'Траєкторія';
+      get('legend-trace').textContent = frame.line?.closedLap ? 'Траєкторія зі скоригованим замиканням'
+        : onLine ? 'Оцінена траєкторія' : 'Траєкторія';
       get('demo-title').textContent = onLine ? 'Як машинка тримається лінії?' : 'Як машинка будує карту?';
       get('demo-intro').hidden = onLine;
       get('line-intro').hidden = !onLine;
@@ -987,6 +989,7 @@
       const startButton = get('live-start');
       const stopButton = get('live-stop');
       const lineLogButton = get('line-log-download');
+      const closeLapButton = get('line-close-lap');
       const status = get('live-status');
       const keys = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
       const stopReasons = {
@@ -1065,6 +1068,7 @@
       const lineLog = [];
       const lineLogLimit = 1200;
       let lineLogStarted = 0;
+      let uncorrectedLap = null;
       const pulseIntervalMs = 160;
       let lastPulse = -Infinity;
       let connecting = false;
@@ -1419,11 +1423,42 @@
         link.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       });
+
+      closeLapButton.addEventListener('click', () => {
+        if (!inLiveMode() || movementActive() || !frame.line?.canCloseLap) return;
+        if (uncorrectedLap) {
+          ({ trace: frame.trace, pose: frame.pose } = uncorrectedLap);
+          uncorrectedLap = null;
+        } else {
+          const path = [...frame.trace, frame.pose];
+          const start = path[0];
+          const end = frame.pose;
+          const lengths = [0];
+          for (let i = 1; i < path.length; i++) {
+            lengths.push(lengths[i - 1] + Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y));
+          }
+          const length = lengths.at(-1);
+          if (!length) return;
+          uncorrectedLap = { trace: frame.trace, pose: end };
+          const shiftX = start.x - end.x;
+          const shiftY = start.y - end.y;
+          frame.trace = path.map((point, i) => ({
+            ...point,
+            x: point.x + shiftX * lengths[i] / length,
+            y: point.y + shiftY * lengths[i] / length,
+          }));
+          frame.pose = { ...start };
+          frame.trace[frame.trace.length - 1] = frame.pose;
+        }
+        frame.line.closedLap = Boolean(uncorrectedLap);
+        display();
+      });
     
       function applyEvent(event) {
         if (event.kind === 'begin') {
           worldGrid.clear();
           frame = emptyFrame();
+          uncorrectedLap = null;
           scanCycle = null;
           recoveryPending = null;
           retreatCount = 0;
@@ -1442,6 +1477,7 @@
           if (runMode === 'line') {
             advanceLinePose(event.time);
             recordLineSample('стоп', event.time, '', 0, 0, event.reason);
+            frame.line.canCloseLap = event.reason === 1 && frame.trace.length >= 3;
           }
           maintaining = false;
           ending = false;
@@ -1583,6 +1619,10 @@
         get('key-help').hidden = modeSelect.value === 'line';
         get('line-help').hidden = modeSelect.value !== 'line';
         lineLogButton.hidden = !inLiveMode() || !lineLog.length;
+        closeLapButton.hidden = !inLiveMode() || !frame.line?.canCloseLap;
+        closeLapButton.disabled = settingsLocked;
+        closeLapButton.textContent = frame.line?.closedLap ? 'Показати початкову траєкторію' : 'Замкнути коло на карті';
+        closeLapButton.setAttribute('aria-pressed', String(Boolean(frame.line?.closedLap)));
         get('key-mode-help').textContent = modeSelect.value === 'auto'
           ? runMode === 'manual' ? 'Ручне перехоплення. Автоматика повертається приблизно за секунду після відпускання всіх стрілок.'
             : 'Під час автозаїзду стрілки тимчасово перехоплюють керування.'
