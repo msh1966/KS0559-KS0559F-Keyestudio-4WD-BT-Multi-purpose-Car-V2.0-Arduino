@@ -63,7 +63,7 @@ uint16_t requestedMs = 0;
 uint32_t lastLineSeen = 0, lastLineSample = 0, lastLineSideAt = 0;
 uint8_t lastLineMask = 0xff;
 bool lookingForFirstLine = false;
-int8_t lastLineSide = 0, lineSteeringSide = 0, pendingLineSide = 0;
+int8_t lastLineSide = 0, lineEdgeSide = 0;
 int16_t lineLeft = 0, lineRight = 0;
 uint16_t leftLineQuarter = defaultLineQuarterMs, rightLineQuarter = defaultLineQuarterMs;
 uint16_t requestedLeftQuarter = 0, requestedRightQuarter = 0;
@@ -290,7 +290,7 @@ void beginTracking() {
   lastLineSample = now - lineSampleMs;
   lastLineMask = 0xff;
   lookingForFirstLine = true;
-  lastLineSide = lineSteeringSide = pendingLineSide = 0;
+  lastLineSide = lineEdgeSide = 0;
   lineSweep = lineCenterHits = 0;
   printEvent('B', now);
   Serial.println(F(",2"));
@@ -323,19 +323,16 @@ void startLineSweep(uint32_t now, int8_t side) {
 
 void steerAlongLine(bool left, bool middle, bool right, uint32_t now) {
   const int8_t side = left == right ? 0 : left ? -1 : 1;
-  // Перший боковий сигнал коригує курс одразу. Фільтруємо лише зміну боку.
-  if (side && side == -lineSteeringSide && side != pendingLineSide) {
-    pendingLineSide = side;
-    return;
-  }
-  pendingLineSide = 0;
-  lineSteeringSide = side;
+  const int8_t edge = middle ? 0 : side;
+  // Один крайній сигнал одразу гальмує внутрішній борт, повторний підсилює поворот.
+  const bool tightTurn = edge && edge == lineEdgeSide;
+  lineEdgeSide = edge;
   if (side) {
     lastLineSide = side;
     lastLineSideAt = now;
   }
   const int16_t outer = autoForwardEfforts[0];
-  const int16_t inner = middle ? outer * 3 / 5 : 0;
+  const int16_t inner = middle ? outer - 28 : tightTurn ? -outer / 2 : 0;
   setLineDrive(side < 0 ? inner : outer, side > 0 ? inner : outer);
 }
 
@@ -358,7 +355,7 @@ void trackLine(uint32_t now) {
       lineSweep = lineCenterHits = 0;
       lookingForFirstLine = false;
       lastLineSeen = now;
-      lineSteeringSide = pendingLineSide = 0;
+      lineEdgeSide = 0;
       steerAlongLine(left, middle, right, now);
     } else if (sweepEnded) {
       if (lineSweep == 1) startLineSweep(now, -lineSweepSide);
@@ -372,9 +369,11 @@ void trackLine(uint32_t now) {
     lastLineSeen = now;
     steerAlongLine(left, middle, right, now);
   } else {
-    pendingLineSide = 0;
+    lineEdgeSide = 0;
     if (lookingForFirstLine || sinceLine >= lineLossMs) {
       startLineSweep(now, recentSide ? lastLineSide : -1);
+    } else if (lineLeft < 0 || lineRight < 0) {
+      setLineDrive(lineLeft < 0 ? 0 : lineLeft, lineRight < 0 ? 0 : lineRight);
     }
   }
 
@@ -415,7 +414,7 @@ void readCommands() {
       calibrationDigits = 0;
     }
     switch (command) {
-      case 'Q': Serial.println(F("R,17")); break;
+      case 'Q': Serial.println(F("R,18")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'C': calibrationDigits = 5; requestedMs = 0; break;
       case 'A':
