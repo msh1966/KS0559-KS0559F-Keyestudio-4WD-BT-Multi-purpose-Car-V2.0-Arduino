@@ -14,7 +14,7 @@ const uint8_t manualForwardEfforts[] = {90, 105, 125};
 const uint16_t clearDrivingMs = 1000;
 const uint16_t retreatMs = 1000;  // Номінально 20 см за 20 см/с заднім ходом.
 const uint8_t maxRetreats = 3;
-const uint8_t maxTurnsBeforeRetreat = 2;
+const uint8_t maxTurnsBeforeRetreat = 3;
 const uint16_t left35Ms = 389, right35Ms = 389;
 const uint16_t servoSettleMs = 300;
 const uint16_t sweepStepMs = 83;  // 12 проміжків між крайніми відліками: 996 мс.
@@ -57,6 +57,7 @@ uint16_t motionMs = 0;
 uint8_t speedLevel = 2;
 bool heartbeatSeen = false;
 bool avoidPending = false;
+bool retreatExitPending = false;
 bool temporaryManual = false;
 bool overrideReleased = false;
 bool manualForwardBlocked = false;
@@ -179,6 +180,7 @@ void startRun(bool manual) {
   cycle = manual ? 0 : 1;
   temporaryManual = false;
   avoidPending = false;
+  retreatExitPending = false;
   retreatCount = 0;
   autoTurnCount = 0;
   autoTurnSide = 0;
@@ -246,6 +248,7 @@ void manualCommand(int8_t code) {
     if (temporaryManual && millis() - overrideIdleSince >= overrideIdleMs) {
       temporaryManual = false;
       avoidPending = false;
+      retreatExitPending = false;
       retreatCount = 0;
       autoTurnCount = 0;
       autoTurnSide = 0;
@@ -429,7 +432,7 @@ void readCommands() {
       calibrationDigits = 0;
     }
     switch (command) {
-      case 'Q': Serial.println(F("R,20")); break;
+      case 'Q': Serial.println(F("R,21")); break;
       case 'H': lastHeartbeat = millis(); heartbeatSeen = true; break;
       case 'C': calibrationDigits = 5; requestedMs = 0; break;
       case 'A':
@@ -476,7 +479,9 @@ void chooseMotion() {
   const int16_t front = sectorDistance(-15, 15);
   const int16_t leftNear = sectorDistance(-45, -30), rightNear = sectorDistance(30, 45);
   const bool mustTurn = avoidPending;
+  const bool afterRetreat = retreatExitPending;
   avoidPending = false;
+  retreatExitPending = false;
   if (!mustTurn && (front < 0 || front >= autoFrontClearance[speedLevel])
       && (leftNear < 0 || leftNear >= diagonalDistanceCm)
       && (rightNear < 0 || rightNear >= diagonalDistanceCm)) {
@@ -485,15 +490,14 @@ void chooseMotion() {
   } else {
     const int16_t leftSide = sectorDistance(-90, -60), rightSide = sectorDistance(60, 90);
     const int16_t leftScore = turnScore(leftNear, leftSide), rightScore = turnScore(rightNear, rightSide);
-    const bool tightNiche = retreatCount == 0 && front >= 0 && front <= guardDistanceCm
-      && leftNear >= 0 && leftNear < 25 && rightNear >= 0 && rightNear < 25;
-    if ((leftScore < 0 && rightScore < 0) || tightNiche || autoTurnCount >= maxTurnsBeforeRetreat) {
+    if ((leftScore < 0 && rightScore < 0) || autoTurnCount >= maxTurnsBeforeRetreat) {
       if (retreatCount >= maxRetreats) {
         stopRun(NO_CLEARANCE);
         return;
       }
       ++retreatCount;
       autoTurnCount = 0;
+      autoTurnSide = 0;
       motion = -1;
       motionMs = retreatMs;
     } else {
@@ -503,8 +507,13 @@ void chooseMotion() {
       const int16_t side = left ? leftSide : rightSide;
       const int16_t straight = ranges[scanCenter];
       uint8_t degrees = diagonal >= forwardDistanceCm ? 35 : diagonal >= 22 ? 55 : 70;
-      if (degrees == 35 && autoTurnCount == 0 && straight >= 40) degrees = 20;
-      if (autoTurnCount != 0 && diagonal < forwardDistanceCm && side >= 35) degrees = 90;
+      if (afterRetreat) {
+        // Після відступу змінюємо курс достатньо, щоб не заїхати назад у ту саму перешкоду.
+        degrees = side >= 35 && diagonal < 22 ? 90 : degrees < 55 ? 55 : degrees;
+      } else {
+        if (degrees == 35 && autoTurnCount == 0 && straight >= 40) degrees = 20;
+        if (autoTurnCount != 0 && diagonal < forwardDistanceCm && side >= 35) degrees = 90;
+      }
       autoTurnSide = left ? -1 : 1;
       ++autoTurnCount;
       motion = autoTurnSide * degrees;
@@ -615,7 +624,7 @@ void loop() {
         }
         if (now - lastGuard >= sweepStepMs) scanWhileDriving(now);
       } else if (now - driveSince >= motionMs) {
-        if (motion == -1) avoidPending = true;
+        if (motion == -1) avoidPending = retreatExitPending = true;
         finishDrive();
       }
       break;
