@@ -206,7 +206,7 @@
 
     <section class="panel" id="map-panel" aria-labelledby="map-title">
       <header class="panel-head">
-        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8.4</span></h2>
+        <h2 id="map-title"><span class="map-heading" id="scene-title">Карта, яку будує машинка</span><span class="controller-heading">Пульт керування · v3.8.5</span></h2>
         <div class="map-settings">
           <span class="badge" id="source-badge">Симуляція</span>
           <label id="source-picker" hidden>Дані <select id="data-source"><option value="live">Реальна машинка</option><option value="demo">Симуляція</option></select></label>
@@ -266,7 +266,7 @@
         <button id="live-start" type="button" disabled>Запустити</button>
         <button id="live-stop" type="button" disabled>Стоп</button>
         <span class="link-state" id="live-status" role="status">Bluetooth від’єднано</span>
-        <p class="key-help" id="line-help" hidden>Рух по лінії відбувається на низькій швидкості. Якщо стрічку не видно, машинка перевіряє обидва боки до 180° від початкового курсу.</p>
+        <p class="key-help" id="line-help" hidden>Машинка рухається по лінії на низькій швидкості. Якщо губить стрічку, коротко здає назад і шукає її одним повним обертом на місці.</p>
         <p class="key-help" id="key-help" hidden><kbd>↑</kbd> уперед <kbd>↓</kbd> назад <kbd>←</kbd> ліворуч <kbd>→</kbd> праворуч. <span id="key-mode-help">Відпустіть стрілку, щоб зупинити колеса.</span></p>
         <details class="calibration">
           <summary>Калібрування траєкторії</summary>
@@ -986,8 +986,8 @@
         4: 'Зупинка: лінію втрачено',
       };
       const supported = window.isSecureContext && typeof navigator.bluetooth?.requestDevice === 'function';
-      const firmwareProtocol = 13;
-      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8', 10: '3.8.1', 11: '3.8.2', 12: '3.8.3', 13: '3.8.4' };
+      const firmwareProtocol = 14;
+      const firmwareReleases = { 7: '3.5', 8: '3.7', 9: '3.8', 10: '3.8.1', 11: '3.8.2', 12: '3.8.3', 13: '3.8.4', 14: '3.8.5' };
       const serviceId = 0xffe0;
       const notifyId = '0000ffe1-0000-1000-8000-00805f9b34fb';
       const writeId = '0000ffe2-0000-1000-8000-00805f9b34fb';
@@ -1315,7 +1315,10 @@
         const elapsed = (time - previousTime) >>> 0;
         if (elapsed === 0 || elapsed > 1100) return;
         const seconds = elapsed / 1000;
-        const distance = calibration.autoForward * (left + right) * seconds / (2 * lineReferenceEfforts[speedIndex]);
+        const reversing = left < 0 && right < 0;
+        const speed = reversing ? calibration.reverse : calibration.autoForward;
+        const reference = reversing ? pivotReferenceEffort : lineReferenceEfforts[speedIndex];
+        const distance = speed * (left + right) * seconds / (2 * reference);
         const turn = left - right;
         const turnRate = turn < 0 ? calibration.left : calibration.right;
         const angle = turnRate * turn * seconds / (2 * pivotReferenceEffort);
@@ -1337,12 +1340,15 @@
         Object.assign(frame.line, { mask, time, left, right });
         const moving = Boolean(left || right);
         const paused = supportsLinePacing && mask !== 0 && !moving;
+        const backtracking = mask === 0 && left < 0 && right < 0;
         const searching = mask === 0 && moving && left === -right;
-        const gap = mask === 0 && moving && !searching;
-        const label = paused ? 'Пауза повільного ходу' : !moving ? 'Привід зупинено' : searching ? 'Пошук лінії' : gap ? 'Короткий провал сигналу'
+        const gap = mask === 0 && moving && !searching && !backtracking;
+        const label = paused ? 'Пауза повільного ходу' : !moving ? 'Привід зупинено'
+          : backtracking ? 'Короткий від’їзд назад' : searching ? 'Пошук лінії' : gap ? 'Короткий провал сигналу'
           : left < right ? 'Корекція ліворуч'
           : right < left ? 'Корекція праворуч' : 'Рух прямо';
-        const reason = paused ? 'Пауза між імпульсами руху.' : searching ? (left < right ? 'Розворот ліворуч на місці.' : 'Розворот праворуч на місці.')
+        const reason = paused ? 'Пауза між імпульсами руху.' : backtracking ? 'Датчики перевіряють останню пройдену ділянку.'
+          : searching ? (left < right ? 'Розворот ліворуч на місці.' : 'Розворот праворуч на місці.')
           : gap ? 'Попередню команду коротко утримано.' : moving ? 'Керування за нижніми датчиками.'
           : 'Очікуємо підтвердження лінії або зупинку заїзду.';
         frame.phase = label;
@@ -1719,7 +1725,7 @@
           ready = true;
           supportsLine = hello.version >= 9;
           supportsLineTiming = hello.version >= 12;
-          supportsLinePacing = hello.version >= 13;
+          supportsLinePacing = hello.version === 13;
           worldGrid.clear();
           frame = emptyFrame();
           message = `Під’єднано · ${device.name || 'DX‑BT24'} · прошивка ${firmwareReleases[hello.version]}`;
